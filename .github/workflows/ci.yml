@@ -36,4 +36,6 @@ jobs:
       - name: test
         run: go test -race ./...
       - name: docker build
-        run: docker build -f deploy/tessera.Dockerfile .
+        run: |
+          docker build -f deploy/tessera.Dockerfile .
+          docker build -f deploy/mail.Dockerfile .

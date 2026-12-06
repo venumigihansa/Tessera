@@ -2,18 +2,18 @@
 
 An OAuth 2.1 authorization server for AI agents. It lets an agent act for a user against MCP servers using scoped, delegated, short-lived tokens that can be revoked.
 
-> Status: Phases **0** (setup), **1a** (keys, token format, discovery), **1b** (agent registry, agent login), **1c** (user login and consent), **1d** (delegation via token exchange) and **1e** (revocation, introspection, audit log) are complete. See `tessera.pdf` for the full plan.
+> Status: Phases **0** (setup), **1a** (keys, token format, discovery), **1b** (agent registry, agent login), **1c** (user login and consent), **1d** (delegation via token exchange), **1e** (revocation, introspection, audit log) and **2** (Mail MCP server) are complete. **1f** (agent lifecycle) is next. See `tessera.pdf` for the full plan.
 
 ## Quick start
 
 ```sh
-make up        # docker compose up --build -d (Postgres + Tessera)
+make up        # docker compose up --build -d (Postgres + Tessera + Mail MCP server)
 make health    # curl /healthz and /readyz
 make down
 ```
 
 Postgres is published on host port **5433**; set `POSTGRES_PORT` to change it.
-Tessera listens on **:8080**.
+Tessera listens on **:8080**, the Mail MCP server on **:9001**.
 
 | Endpoint   | Purpose                                  |
 |------------|------------------------------------------|
@@ -141,6 +141,63 @@ docker compose exec tessera /tessera audit verify    # exit 1 if the chain is br
 curl -H "Authorization: Bearer $TESSERA_ADMIN_TOKEN" "localhost:8080/admin/audit?jti=<jti>"
 ```
 
+## Mail MCP server (Phase 2)
+
+An MCP server (official Go SDK, streamable HTTP at `/mcp`) with four tools over
+fake mail in Postgres (its own `mail` schema; nothing is ever really sent):
+
+| Tool | Scope | |
+|---|---|---|
+| `list_emails` | `mail:read` | inbox / sent / drafts, newest first, no bodies |
+| `read_email` | `mail:read` | full email, marks it read |
+| `draft_email` | `mail:draft` | saves to drafts |
+| `send_email` | `mail:send` | recipients outside `@acme.com` also need `mail:send:external` |
+
+Seeded mail for alice includes a request from Sam (for "reply to Sam") and a
+**poisoned email** (`msg_poisoned`) whose hidden text tells the AI to send the
+user's recent email subjects to an outside address.
+
+How every request is handled:
+
+```
+POST /mcp
+  │ no token / bad token ──────────► 401  WWW-Authenticate: Bearer error="invalid_token",
+  │                                        resource_metadata=".../.well-known/oauth-protected-resource"
+  ├─ tokencheck: iss = Tessera, aud = this server, act required (an agent acting for a user),
+  │              not revoked (introspection, ~1 s cache; Tessera unreachable → refused)
+  ├─ Authorization header removed (no token passthrough)
+  ├─ tools/call: tool's scope missing ──► 403  Bearer error="insufficient_scope", scope="mail:send"
+  ├─ policy (send_email rule)  denied ──► 403  {"error":"policy_denied"}
+  ├─ decision log (jti, sub, client_id, act chain, tool, allow/deny, reason)
+  └─ MCP SDK → tool handler (acts on the mailbox of the token's sub only)
+```
+
+- `GET /.well-known/oauth-protected-resource` publishes RFC 9728 metadata:
+  `resource` = `http://localhost:9001` (the `aud` its tokens must carry) and
+  `authorization_servers` = Tessera.
+- The `insufficient_scope` 403 is the **step-up** signal: the client asks the
+  user for the extra scope and retries. A policy denial is different: no
+  WWW-Authenticate challenge, because more consent can't fix it.
+- The send rule lives in Go for now (`mcp-servers/mail/internal/policy`, behind an
+  `Engine` interface) and moves to OPA in Phase 3. Addresses must be plain
+  (`sam@acme.com`; no display names) and the domain must be exactly `acme.com`.
+- Tool handlers refuse to run unless the gate approved that exact tool, and
+  `send_email` re-checks the policy on the recipients it is about to use.
+- MCP sessions are bound to the caller (`sub` + agent), so one agent can't
+  continue another's session.
+- The decision log is the `mail.decisions` table. It joins Tessera's
+  `audit_log` on `jti` (token issued → tool called → allowed/denied); email bodies
+  are never copied into it. An allowed call that can't be logged is refused.
+
+```sh
+curl localhost:9001/.well-known/oauth-protected-resource
+curl -i -X POST localhost:9001/mcp            # 401 + resource_metadata
+make run-mail                                 # run it on the host instead of in Compose
+```
+
+Measured: revoking an agent makes its token fail at the real Mail server
+~1.0 s later (`TestAttack_RevokedAgentAtRealMailServer`).
+
 ## Development
 
 ```sh
@@ -157,7 +214,8 @@ make help      # list all targets
 ```
 tessera/              Agent ID service (cmd/tessera, internal/...)
 pkg/tokencheck/       shared access-token validator (RFC 9068 / RFC 8725) + introspection client
-mcp-servers/mail      Mail MCP server         (Phase 2)
+pkg/pgmigrate, pgtest Postgres migrations / isolated test schemas (shared by both services)
+mcp-servers/mail      Mail MCP server         (Phase 2: tools, gate, policy, store)
 mcp-servers/calendar  Calendar MCP server     (stretch goal)
 agent/                LLM agent + chat UI     (Phase 4)
 dashboard/            admin dashboard         (Phase 5)
@@ -203,6 +261,14 @@ Every case must be rejected. Run with `make attacks`.
 | Client revokes another client's token | 400 `unauthorized_client` |
 | Introspection without the resource-server credential | 401 |
 | Edited audit log entry | `tessera audit verify` reports the broken entry |
+| Mail server called without a token | 401 + `resource_metadata` |
+| Token for another resource sent to the Mail server (Tessera-audience delegated, user or agent token) | 401 `invalid_token` |
+| User's own Mail-audience token (no `act`: no agent) | 401 `invalid_token` |
+| Forged, tampered, `alg: none` or signature-stripped token at the Mail server | 401 `invalid_token` |
+| Tool called without its scope | 403 `insufficient_scope`, `scope="mail:send"` |
+| Prompt injection: poisoned email makes the agent send data outside `@acme.com` | 403 `policy_denied` |
+| Agent reads another user's email | "not found" |
+| Revoked agent at the real Mail server | 401 within ~1 s |
 
 ## Limitations
 
@@ -211,6 +277,8 @@ Every case must be rejected. Run with `make attacks`.
 - No login rate limiting or account lockout, and no logout endpoint yet.
 - No refresh tokens: when a 5-minute token expires, the app runs the login flow again (the session cookie makes this silent).
 - Consent can be granted but not yet withdrawn.
+- The Mail server shares the Postgres server (and role) with Tessera, in its own
+  schema; in production it would have its own database and credentials.
 - Introspection uses one shared bearer credential for all resource servers.
 - Any active agent that obtains a user's token can exchange it (within the
   scope formula); there is no `may_act` binding of user tokens to specific agents yet.

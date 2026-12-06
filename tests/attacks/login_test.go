@@ -72,19 +72,20 @@ func hiddenFields(p webPage) url.Values {
 type userLogin struct {
 	pkce  oauthclient.PKCE
 	state string
+	scope string
 }
 
 func newLogin(t *testing.T) *userLogin {
 	t.Helper()
 	p, _ := oauthclient.NewPKCE()
 	s, _ := oauthclient.NewState()
-	return &userLogin{pkce: p, state: s}
+	return &userLogin{pkce: p, state: s, scope: "mail:read"}
 }
 
 func (l *userLogin) authorizeURL(mut func(url.Values)) string {
 	u, _ := url.Parse(oauthclient.AuthRequest{
 		AuthorizationEndpoint: baseURL() + "/authorize", ClientID: loginClient, RedirectURI: loginRedirect,
-		Scope: "mail:read", State: l.state, CodeChallenge: l.pkce.Challenge,
+		Scope: l.scope, State: l.state, CodeChallenge: l.pkce.Challenge,
 	}.URL())
 	if mut != nil {
 		q := u.Query()

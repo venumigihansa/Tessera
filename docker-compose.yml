@@ -37,5 +37,30 @@ services:
       postgres:
         condition: service_healthy
 
+  mail:
+    build:
+      context: .
+      dockerfile: deploy/mail.Dockerfile
+    environment:
+      MAIL_ADDR: ":9001"
+      # Canonical URL = the aud its tokens must carry (one of TESSERA_RESOURCES).
+      MAIL_RESOURCE: "http://localhost:9001"
+      # Expected iss, advertised in the protected resource metadata...
+      TESSERA_ISSUER: "http://localhost:8080"
+      # ...and where to reach Tessera from inside Compose (JWKS, introspection).
+      TESSERA_URL: "http://tessera:8080"
+      TESSERA_INTROSPECTION_TOKEN: "${TESSERA_INTROSPECTION_TOKEN:-dev-introspection-token-change-me}"
+      # Same Postgres server, its own schema ("mail"), separate from Tessera's tables.
+      DATABASE_URL: "postgres://tessera:tessera@postgres:5432/tessera?sslmode=disable"
+      # Dev-only: fake mailboxes for alice and bob, including the poisoned email.
+      MAIL_SEED: "true"
+    ports:
+      - "9001:9001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      tessera:
+        condition: service_healthy
+
 volumes:
   pgdata:
