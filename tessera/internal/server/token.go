@@ -5,8 +5,10 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/tessera-agent-id/tessera/pkg/clientassertion"
+	"github.com/tessera-agent-id/tessera/tessera/internal/audit"
 	"github.com/tessera-agent-id/tessera/tessera/internal/authcode"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clients"
@@ -26,35 +28,45 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	// Token responses must never be cached (RFC 6749 §5.1).
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
-
-	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/x-www-form-urlencoded" {
-		writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "Content-Type must be application/x-www-form-urlencoded")
+	form, ok := s.readForm(w, r)
+	if !ok {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	if err := r.ParseForm(); err != nil {
-		writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "malformed form body")
-		return
-	}
-	form := r.PostForm // body only: credentials must never travel in the URL
-	for k, v := range form {
-		if len(v) > 1 && k != "resource" { // RFC 6749 §3.2: no repeated parameters
-			writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "parameter "+k+" repeated")
-			return
-		}
-	}
-
 	switch gt := form.Get("grant_type"); gt {
 	case "authorization_code":
 		s.authorizationCode(w, r, form)
 	case "client_credentials":
 		s.clientCredentials(w, r, form)
+	case GrantTypeTokenExchange:
+		s.tokenExchange(w, r, form)
 	case "":
 		writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "grant_type is required")
 	default:
-		// No password grant, ever (RFC 9700). Token exchange arrives in 1d.
+		// No password grant, ever (RFC 9700).
 		writeOAuthError(w, http.StatusBadRequest, errUnsupportedGrantType, "")
 	}
+}
+
+// readForm parses an OAuth form POST: form-encoded body only (credentials
+// never travel in the URL), size-limited, no repeated parameters except
+// resource. It writes the error response itself when it returns false.
+func (s *Server) readForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/x-www-form-urlencoded" {
+		writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "Content-Type must be application/x-www-form-urlencoded")
+		return nil, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "malformed form body")
+		return nil, false
+	}
+	for k, v := range r.PostForm {
+		if len(v) > 1 && k != "resource" { // RFC 6749 §3.2
+			writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "parameter "+k+" repeated")
+			return nil, false
+		}
+	}
+	return r.PostForm, true
 }
 
 // authorizationCode exchanges a code from /authorize for a user token
@@ -92,10 +104,19 @@ func (s *Server) authorizationCode(w http.ResponseWriter, r *http.Request, form 
 	code, err := s.codes.Redeem(r.Context(), rawCode)
 	switch {
 	case errors.Is(err, authcode.ErrReused):
-		// RFC 9700 §4.2.4: reuse means the code leaked. The token issued the
-		// first time should be revoked; that arrives with revocation in 1e.
+		// RFC 9700 §4.2.4: reuse means the code leaked, so the token issued
+		// the first time is revoked too.
 		s.log.Warn("authorization code reuse detected", "client_id", clientID,
 			"code_client_id", code.ClientID, "user_id", code.UserID, "first_token_jti", code.IssuedJTI)
+		if code.IssuedJTI != "" {
+			if err := s.revocations.RevokeJTI(r.Context(), code.IssuedJTI, time.Now().Add(token.DefaultTTL+time.Minute), "authorization code reused"); err != nil {
+				s.log.Error("revoke token after code reuse", "err", err)
+			}
+			s.recordBestEffort(r.Context(), audit.Event{Event: audit.TokenRevoked, Decision: "allow", JTI: code.IssuedJTI,
+				Subject: code.UserID, ClientID: code.ClientID, Reason: "authorization code reused"})
+		}
+		s.recordDenial(r.Context(), audit.Event{Subject: code.UserID, ClientID: clientID, Reason: "authorization code reused",
+			Details: map[string]any{"grant_type": "authorization_code"}})
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code is invalid")
 		return
 	case errors.Is(err, authcode.ErrInvalid):
@@ -109,6 +130,8 @@ func (s *Server) authorizationCode(w http.ResponseWriter, r *http.Request, form 
 
 	deny := func(reason string) {
 		s.log.Info("authorization code rejected", "client_id", clientID, "user_id", code.UserID, "reason", reason)
+		s.recordDenial(r.Context(), audit.Event{Subject: code.UserID, ClientID: clientID, Reason: reason,
+			Details: map[string]any{"grant_type": "authorization_code"}})
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code is invalid")
 	}
 	if code.ClientID != client.ID {
@@ -128,22 +151,19 @@ func (s *Server) authorizationCode(w http.ResponseWriter, r *http.Request, form 
 		return
 	}
 
-	raw, claims, err := s.tokens.Issue(token.Request{
+	raw, claims, err := s.issue(r.Context(), audit.TokenIssued, token.Request{
 		Subject:  code.UserID,
 		Audience: code.Resource,
 		ClientID: client.ID,
 		Scopes:   code.Scopes,
-	})
+	}, map[string]any{"grant_type": "authorization_code"})
 	if err != nil {
-		s.log.Error("issue token", "err", err)
-		writeOAuthError(w, http.StatusInternalServerError, errServerError, "")
+		s.serverError(w, "issue token", err)
 		return
 	}
 	if err := s.codes.SetIssuedJTI(r.Context(), rawCode, claims.ID); err != nil {
 		s.log.Error("record issued jti", "err", err)
 	}
-	s.log.Info("token issued", "grant_type", "authorization_code", "jti", claims.ID, "sub", claims.Subject,
-		"client_id", claims.ClientID, "aud", code.Resource, "scope", claims.Scope)
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken: raw,
 		TokenType:   "Bearer",
@@ -164,6 +184,7 @@ func (s *Server) clientCredentials(w http.ResponseWriter, r *http.Request, form 
 	if errors.Is(err, clientauth.ErrInvalidClient) {
 		// Log the real reason; tell the caller nothing more specific.
 		s.log.Info("client authentication failed", "reason", err.Error())
+		s.recordDenial(r.Context(), audit.Event{Reason: err.Error(), Details: map[string]any{"grant_type": "client_credentials"}})
 		writeOAuthError(w, http.StatusUnauthorized, errInvalidClient, "client authentication failed")
 		return
 	}
@@ -190,24 +211,24 @@ func (s *Server) clientCredentials(w http.ResponseWriter, r *http.Request, form 
 	if requested := scope.Parse(form.Get("scope")); len(requested) > 0 {
 		if !scope.IsSubset(requested, agent.ScopeCeiling) {
 			s.log.Info("scope above ceiling denied", "agent_id", agent.ID, "requested", requested, "ceiling", agent.ScopeCeiling)
+			s.recordDenial(r.Context(), audit.Event{Subject: agent.ID, ClientID: agent.ID, Reason: "requested scope exceeds the agent's ceiling",
+				Details: map[string]any{"grant_type": "client_credentials", "requested": scope.Join(requested)}})
 			writeOAuthError(w, http.StatusBadRequest, errInvalidScope, "requested scope exceeds the agent's ceiling")
 			return
 		}
 		granted = requested
 	}
 
-	raw, claims, err := s.tokens.Issue(token.Request{
+	raw, claims, err := s.issue(r.Context(), audit.TokenIssued, token.Request{
 		Subject:  agent.ID,
 		Audience: s.issuer,
 		ClientID: agent.ID,
 		Scopes:   granted,
-	})
+	}, map[string]any{"grant_type": "client_credentials"})
 	if err != nil {
-		s.log.Error("issue token", "err", err)
-		writeOAuthError(w, http.StatusInternalServerError, errServerError, "")
+		s.serverError(w, "issue token", err)
 		return
 	}
-	s.log.Info("token issued", "grant_type", "client_credentials", "jti", claims.ID, "sub", claims.Subject, "scope", claims.Scope)
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken: raw,
 		TokenType:   "Bearer",

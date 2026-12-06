@@ -25,6 +25,10 @@ type Request struct {
 	ClientID string   // client_id: the client/agent that requested it
 	Scopes   []string // scope: granted permissions
 	TTL      time.Duration
+	// Act is the delegation chain for delegated tokens (RFC 8693 §4.1).
+	Act *tokencheck.Actor
+	// NotAfter caps exp, so a delegated token never outlives the token it came from.
+	NotAfter time.Time
 }
 
 // Issuer signs access tokens with Tessera's active key.
@@ -63,17 +67,25 @@ func (i *Issuer) Issue(req Request) (string, *tokencheck.Claims, error) {
 	}
 
 	now := i.now()
+	exp := now.Add(ttl)
+	if !req.NotAfter.IsZero() && req.NotAfter.Before(exp) {
+		exp = req.NotAfter
+	}
+	if !exp.After(now) {
+		return "", nil, errors.New("token: NotAfter is in the past")
+	}
 	c := &tokencheck.Claims{
 		Claims: jwt.Claims{
 			Issuer:   i.issuer,
 			Subject:  req.Subject,
 			Audience: jwt.Audience{req.Audience},
 			IssuedAt: jwt.NewNumericDate(now),
-			Expiry:   jwt.NewNumericDate(now.Add(ttl)),
+			Expiry:   jwt.NewNumericDate(exp),
 			ID:       jti,
 		},
 		ClientID: req.ClientID,
 		Scope:    strings.Join(req.Scopes, " "),
+		Act:      req.Act,
 	}
 	raw, err := jwt.Signed(i.signer).Claims(c).Serialize()
 	if err != nil {

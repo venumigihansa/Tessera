@@ -16,6 +16,9 @@ type Metadata struct {
 	AuthorizationEndpoint                      string   `json:"authorization_endpoint"`
 	TokenEndpoint                              string   `json:"token_endpoint"`
 	JWKSURI                                    string   `json:"jwks_uri"`
+	RevocationEndpoint                         string   `json:"revocation_endpoint"`
+	RevocationEndpointAuthMethodsSupported     []string `json:"revocation_endpoint_auth_methods_supported"`
+	IntrospectionEndpoint                      string   `json:"introspection_endpoint"`
 	ScopesSupported                            []string `json:"scopes_supported"`
 	ResponseTypesSupported                     []string `json:"response_types_supported"`
 	ResponseModesSupported                     []string `json:"response_modes_supported"`
@@ -29,23 +32,25 @@ type Metadata struct {
 
 // NewMetadata builds Tessera's discovery document for the given issuer URL.
 //
-// It advertises only what Tessera actually implements today. Token exchange
-// (1d) and the revocation/introspection endpoints (1e) are added to it when
-// they are built.
+// It advertises only what Tessera actually implements.
 func NewMetadata(issuer string) Metadata {
 	alg := string(tokencheck.Algorithm)
 	return Metadata{
-		Issuer:                issuer,
-		AuthorizationEndpoint: issuer + "/authorize",
-		TokenEndpoint:         issuer + "/token",
-		JWKSURI:               issuer + "/.well-known/jwks.json",
-		ScopesSupported:       scope.Supported,
+		Issuer:                                 issuer,
+		AuthorizationEndpoint:                  issuer + "/authorize",
+		TokenEndpoint:                          issuer + "/token",
+		JWKSURI:                                issuer + "/.well-known/jwks.json",
+		RevocationEndpoint:                     issuer + "/revoke",
+		RevocationEndpointAuthMethodsSupported: []string{"private_key_jwt", "none"},
+		IntrospectionEndpoint:                  issuer + "/introspect",
+		ScopesSupported:                        scope.Supported,
 		// OAuth 2.1 / RFC 9700: code flow only, no implicit, no password grant.
 		ResponseTypesSupported: []string{"code"},
 		ResponseModesSupported: []string{"query"},
 		GrantTypesSupported: []string{
 			"authorization_code",
 			"client_credentials",
+			GrantTypeTokenExchange,
 		},
 		// private_key_jwt for agents (RFC 7523); none for public PKCE clients.
 		TokenEndpointAuthMethodsSupported:          []string{"private_key_jwt", "none"},

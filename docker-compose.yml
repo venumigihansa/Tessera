@@ -28,6 +28,8 @@ services:
       TESSERA_RESOURCES: "http://localhost:9001"
       # Dev-only: seeds test users (alice, bob / password) and OAuth clients.
       TESSERA_DEV_SEED: "true"
+      # Dev-only credential resource servers use at /introspect.
+      TESSERA_INTROSPECTION_TOKEN: "${TESSERA_INTROSPECTION_TOKEN:-dev-introspection-token-change-me}"
       DATABASE_URL: "postgres://tessera:tessera@postgres:5432/tessera?sslmode=disable"
     ports:
       - "8080:8080"

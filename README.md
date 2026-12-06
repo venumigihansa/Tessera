@@ -2,7 +2,7 @@
 
 An OAuth 2.1 authorization server for AI agents. It lets an agent act for a user against MCP servers using scoped, delegated, short-lived tokens that can be revoked.
 
-> Status: Phases **0** (setup), **1a** (keys, token format, discovery), **1b** (agent registry, agent login) and **1c** (user login and consent) are complete. See `tessera.pdf` for the full plan.
+> Status: Phases **0** (setup), **1a** (keys, token format, discovery), **1b** (agent registry, agent login), **1c** (user login and consent), **1d** (delegation via token exchange) and **1e** (revocation, introspection, audit log) are complete. See `tessera.pdf` for the full plan.
 
 ## Quick start
 
@@ -22,15 +22,18 @@ Tessera listens on **:8080**.
 | `/.well-known/oauth-authorization-server` | Discovery metadata (RFC 8414) |
 | `/.well-known/jwks.json` | Public signing keys (ES256, `kid` = RFC 7638 thumbprint) |
 | `GET /authorize` | User login and consent: authorization code flow with PKCE (S256) |
-| `POST /token` | Token endpoint: `authorization_code` (users) and `client_credentials` with `private_key_jwt` (agents) |
-| `/admin/agents` | Agent registry (bearer `TESSERA_ADMIN_TOKEN`) |
+| `POST /token` | Token endpoint: `authorization_code` (users), `client_credentials` with `private_key_jwt` (agents), token exchange (delegation) |
+| `POST /revoke` | Revoke a token (RFC 7009) |
+| `POST /introspect` | Is this token still active? For resource servers (RFC 7662, bearer `TESSERA_INTROSPECTION_TOKEN`) |
+| `/admin/agents` | Agent registry and kill switch (bearer `TESSERA_ADMIN_TOKEN`) |
+| `/admin/audit` | Audit log and hash-chain check |
 
 On first start Tessera applies database migrations and generates its ES256
 signing key; later starts reuse the stored key. The issuer URL (the `iss` claim)
 is set with `TESSERA_ISSUER` (default `http://localhost:8080`).
 
-The metadata advertises only what Tessera implements. Token exchange (1d) and
-revocation/introspection (1e) are added to it when they are built, and
+The metadata advertises only what Tessera implements: the three grant types
+above, `revocation_endpoint` and `introspection_endpoint`.
 `client_id_metadata_document_supported` is `false` (pre-registered clients only).
 
 ## User login
@@ -74,7 +77,8 @@ make devagent   # registers a demo agent (once), logs in, prints the decoded tok
 |---|---|
 | `POST /admin/agents` | register `{name, owner, public_jwk, scope_ceiling}` |
 | `GET /admin/agents`, `GET /admin/agents/{id}` | list / show |
-| `POST /admin/agents/{id}/disable`, `.../enable` | block / unblock logins |
+| `POST /admin/agents/{id}/disable`, `.../enable` | block / unblock new logins (existing tokens live on until they expire) |
+| `POST /admin/agents/{id}/revoke` | **kill switch**: disable the agent *and* kill every token it is part of |
 | `DELETE /admin/agents/{id}` | remove |
 
 Agent tokens have `sub` = `client_id` = the agent ID and `aud` = Tessera itself.
@@ -82,6 +86,60 @@ They identify the agent and become the `actor_token` in token exchange (Phase 1d
 An agent cannot get a token for an MCP server on its own.
 
 The dev admin token is `dev-admin-token-change-me` (set in `docker-compose.yml`).
+
+## Delegation (token exchange, RFC 8693)
+
+An agent never uses the user's token directly. It trades two tokens at
+`POST /token` with `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`:
+
+- `subject_token`: the user's token (`aud` = Tessera)
+- `actor_token`: the agent's own token
+- `resource`: the one MCP server the new token is for (becomes `aud`)
+- `scope` (optional): what it wants; omitted means "everything allowed"
+
+```
+granted = agent ceiling  ∩  user consent  ∩  requested
+```
+
+Asking for more than that is denied (`invalid_scope`), not silently trimmed.
+The delegated token lasts 5 minutes (never longer than the user token) and says
+who is acting for whom:
+
+```json
+{ "sub": "usr_alice", "client_id": "agt_child", "aud": "http://localhost:9001",
+  "scope": "mail:read",
+  "act": { "sub": "agt_child", "act": { "sub": "agt_parent" } } }
+```
+
+A sub-agent gets its token the same way, using the parent's delegated token
+(requested with `resource` = Tessera) as its `subject_token`. Rules:
+
+- permissions only shrink down a chain; a sub-agent can never get more than its parent
+- at most 3 agents in a chain (`act` depth ≤ 3)
+- an agent may not appear twice in the same chain
+- resource servers require `act` (`tokencheck.Config.RequireActor`), so a bare user token is refused
+
+## Revocation, introspection and audit
+
+- **Single token:** a client revokes a token it holds at `POST /revoke` (RFC 7009).
+  Agents authenticate with `private_key_jwt`, public clients with `client_id`.
+- **Kill switch:** `POST /admin/agents/{id}/revoke` disables the agent and
+  invalidates every token issued up to now with that agent anywhere in it
+  (`sub`, `client_id` or the `act` chain), including tokens of sub-agents below it.
+- **Resource servers** ask `POST /introspect` (RFC 7662), through
+  `tokencheck.Introspection`, which caches an "active" answer for 1 second.
+  Measured: a revoked agent's token fails at the Mail server ~1.0 s after the
+  kill switch. If Tessera can't be reached the token is refused (fail closed).
+- **Audit log:** every issue / exchange / deny / revoke decision and every
+  registry change is written to `audit_log`, tagged with the token's `jti`. No
+  token is handed out unless its audit entry was written. Each entry stores the
+  SHA-256 hash of its content plus the previous entry's hash, so editing,
+  deleting or reordering an entry breaks the chain:
+
+```sh
+docker compose exec tessera /tessera audit verify    # exit 1 if the chain is broken
+curl -H "Authorization: Bearer $TESSERA_ADMIN_TOKEN" "localhost:8080/admin/audit?jti=<jti>"
+```
 
 ## Development
 
@@ -98,7 +156,7 @@ make help      # list all targets
 
 ```
 tessera/              Agent ID service (cmd/tessera, internal/...)
-pkg/tokencheck/       shared access-token validator (RFC 9068 / RFC 8725)
+pkg/tokencheck/       shared access-token validator (RFC 9068 / RFC 8725) + introspection client
 mcp-servers/mail      Mail MCP server         (Phase 2)
 mcp-servers/calendar  Calendar MCP server     (stretch goal)
 agent/                LLM agent + chat UI     (Phase 4)
@@ -134,6 +192,17 @@ Every case must be rejected. Run with `make attacks`.
 | Mismatched `iss` in the login response | the client (`pkg/oauthclient`) rejects it |
 | Login form without its CSRF token | 403 |
 | Login/consent page inside a frame (clickjacking) | blocked by `X-Frame-Options` / CSP |
+| Exchange for more than ceiling ∩ consent | 400 `invalid_scope` |
+| Sub-agent asks for more than its parent was given | 400 `invalid_scope` |
+| Delegation chain deeper than 3 / agent loops back into its chain | 400 `invalid_request` |
+| Exchange without an actor, agent token as subject, user token as actor | 400 `invalid_request` |
+| Exchange for an unknown resource | 400 `invalid_target` |
+| User's token used directly at the Mail server (wrong `aud`, or no `act`) | rejected by `tokencheck` |
+| Revoked agent keeps using its tokens | rejected at the Mail server within ~1 s; no new exchange or login |
+| Token used after its client revoked it | rejected at the Mail server |
+| Client revokes another client's token | 400 `unauthorized_client` |
+| Introspection without the resource-server credential | 401 |
+| Edited audit log entry | `tessera audit verify` reports the broken entry |
 
 ## Limitations
 
@@ -142,3 +211,10 @@ Every case must be rejected. Run with `make attacks`.
 - No login rate limiting or account lockout, and no logout endpoint yet.
 - No refresh tokens: when a 5-minute token expires, the app runs the login flow again (the session cookie makes this silent).
 - Consent can be granted but not yet withdrawn.
+- Introspection uses one shared bearer credential for all resource servers.
+- Any active agent that obtains a user's token can exchange it (within the
+  scope formula); there is no `may_act` binding of user tokens to specific agents yet.
+- Revoking a single *user* token by `jti` doesn't revoke delegated tokens already
+  derived from it (they still expire within 5 minutes); the agent kill switch does.
+- The hash chain detects edits, deletions and reordering in the middle, but not
+  deletion of the newest entries (no external anchor of the latest hash).

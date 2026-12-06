@@ -4,6 +4,7 @@
 //
 //	tessera              start the server
 //	tessera healthcheck  probe /healthz on the local server (used by Docker HEALTHCHECK)
+//	tessera audit verify check the audit log's hash chain (exit 1 if broken)
 package main
 
 import (
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
+	"github.com/tessera-agent-id/tessera/tessera/internal/audit"
 	"github.com/tessera-agent-id/tessera/tessera/internal/authcode"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clients"
@@ -26,6 +28,7 @@ import (
 	"github.com/tessera-agent-id/tessera/tessera/internal/consent"
 	"github.com/tessera-agent-id/tessera/tessera/internal/db"
 	"github.com/tessera-agent-id/tessera/tessera/internal/keys"
+	"github.com/tessera-agent-id/tessera/tessera/internal/revocation"
 	"github.com/tessera-agent-id/tessera/tessera/internal/seed"
 	"github.com/tessera-agent-id/tessera/tessera/internal/server"
 	"github.com/tessera-agent-id/tessera/tessera/internal/session"
@@ -36,6 +39,9 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
+	}
+	if len(os.Args) > 2 && os.Args[1] == "audit" && os.Args[2] == "verify" {
+		os.Exit(auditVerify())
 	}
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -108,7 +114,12 @@ func run(log *slog.Logger) error {
 			Codes:      authcode.NewStore(pool),
 			Resources:  cfg.Resources,
 			DevMode:    cfg.DevSeed,
-			Log:        log,
+
+			Revocations:        revocation.NewStore(pool),
+			Audit:              audit.New(pool),
+			IntrospectionToken: cfg.IntrospectionToken,
+
+			Log: log,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -135,6 +146,33 @@ func run(log *slog.Logger) error {
 	shutCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 	return srv.Shutdown(shutCtx)
+}
+
+// auditVerify recomputes the audit log's hash chain.
+func auditVerify() int {
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		fmt.Fprintln(os.Stderr, "DATABASE_URL is required")
+		return 2
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, url)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	defer pool.Close()
+	res, err := audit.New(pool).Verify(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if !res.OK {
+		fmt.Printf("audit chain BROKEN at entry %d: %s (%d entries checked)\n", res.BrokenAt, res.Problem, res.Entries)
+		return 1
+	}
+	fmt.Printf("audit chain verified: %d entries, no tampering detected\n", res.Entries)
+	return 0
 }
 
 func healthcheck() int {

@@ -9,12 +9,15 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/tessera-agent-id/tessera/pkg/tokencheck"
 	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
+	"github.com/tessera-agent-id/tessera/tessera/internal/audit"
 	"github.com/tessera-agent-id/tessera/tessera/internal/authcode"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clients"
 	"github.com/tessera-agent-id/tessera/tessera/internal/consent"
 	"github.com/tessera-agent-id/tessera/tessera/internal/keys"
+	"github.com/tessera-agent-id/tessera/tessera/internal/revocation"
 	"github.com/tessera-agent-id/tessera/tessera/internal/session"
 	"github.com/tessera-agent-id/tessera/tessera/internal/token"
 	"github.com/tessera-agent-id/tessera/tessera/internal/users"
@@ -44,6 +47,11 @@ type Options struct {
 	Resources []string // resource servers user tokens may be issued for (besides Tessera)
 	DevMode   bool     // show the seeded users on the login page
 
+	// Revocation and audit (Phase 1e).
+	Revocations        *revocation.Store
+	Audit              *audit.Log
+	IntrospectionToken string // bearer credential resource servers use at /introspect; empty disables it
+
 	Log *slog.Logger
 }
 
@@ -65,6 +73,12 @@ type Server struct {
 	resources     []string
 	devMode       bool
 	secureCookies bool
+
+	revocations        *revocation.Store
+	auditLog           *audit.Log
+	introspectionToken string
+	selfTokens         *tokencheck.Validator // Tessera's own tokens with aud = Tessera (subject/actor tokens)
+	ownTokens          *tokencheck.Validator // any Tessera token, any aud (introspection, revocation)
 
 	log *slog.Logger
 	mux *http.ServeMux
@@ -89,11 +103,19 @@ func New(o Options) *Server {
 		resources: o.Resources,
 		devMode:   o.DevMode,
 
+		revocations:        o.Revocations,
+		auditLog:           o.Audit,
+		introspectionToken: o.IntrospectionToken,
+
 		log: o.Log,
 		mux: http.NewServeMux(),
 	}
 	if u, err := url.Parse(o.Issuer); err == nil && u.Scheme == "https" {
 		s.secureCookies = true
+	}
+	if o.Keys != nil {
+		s.selfTokens, _ = tokencheck.New(tokencheck.Config{Issuer: o.Issuer, Audience: o.Issuer, Keys: o.Keys.PublicKeys()})
+		s.ownTokens, _ = tokencheck.New(tokencheck.Config{Issuer: o.Issuer, SkipAudienceCheck: true, Keys: o.Keys.PublicKeys()})
 	}
 	s.routes()
 	return s
@@ -114,8 +136,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /authorize/login", s.handleLogin)
 	s.mux.HandleFunc("POST /authorize/consent", s.handleConsent)
 
-	// Token endpoint (RFC 6749 §3.2).
+	// Token endpoint (RFC 6749 §3.2): authorization_code, client_credentials, token-exchange.
 	s.mux.HandleFunc("POST /token", s.handleToken)
+	// Revocation (RFC 7009) and introspection (RFC 7662).
+	s.mux.HandleFunc("POST /revoke", s.handleRevoke)
+	s.mux.HandleFunc("POST /introspect", s.handleIntrospect)
 
 	// Admin API: the agent registry.
 	s.mux.HandleFunc("POST /admin/agents", s.requireAdmin(s.handleCreateAgent))
@@ -124,6 +149,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /admin/agents/{id}/disable", s.requireAdmin(s.handleSetAgentStatus(agents.StatusDisabled)))
 	s.mux.HandleFunc("POST /admin/agents/{id}/enable", s.requireAdmin(s.handleSetAgentStatus(agents.StatusActive)))
 	s.mux.HandleFunc("DELETE /admin/agents/{id}", s.requireAdmin(s.handleDeleteAgent))
+	s.mux.HandleFunc("POST /admin/agents/{id}/revoke", s.requireAdmin(s.handleRevokeAgent))
+	s.mux.HandleFunc("GET /admin/audit", s.requireAdmin(s.handleListAudit))
+	s.mux.HandleFunc("GET /admin/audit/verify", s.requireAdmin(s.handleVerifyAudit))
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

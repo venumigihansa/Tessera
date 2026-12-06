@@ -26,18 +26,22 @@ type Config struct {
 	Resources []string
 	// DevSeed creates test users and clients at startup (TESSERA_DEV_SEED=true).
 	DevSeed bool
+	// IntrospectionToken is the bearer credential resource servers present at
+	// /introspect (TESSERA_INTROSPECTION_TOKEN). Empty disables introspection.
+	IntrospectionToken string
 	// ShutdownTimeout bounds graceful shutdown.
 	ShutdownTimeout time.Duration
 }
 
 func Load() (Config, error) {
 	c := Config{
-		Addr:            getenv("TESSERA_ADDR", ":8080"),
-		Issuer:          strings.TrimRight(getenv("TESSERA_ISSUER", "http://localhost:8080"), "/"),
-		DatabaseURL:     os.Getenv("DATABASE_URL"),
-		AdminToken:      os.Getenv("TESSERA_ADMIN_TOKEN"),
-		DevSeed:         os.Getenv("TESSERA_DEV_SEED") == "true",
-		ShutdownTimeout: 10 * time.Second,
+		Addr:               getenv("TESSERA_ADDR", ":8080"),
+		Issuer:             strings.TrimRight(getenv("TESSERA_ISSUER", "http://localhost:8080"), "/"),
+		DatabaseURL:        os.Getenv("DATABASE_URL"),
+		AdminToken:         os.Getenv("TESSERA_ADMIN_TOKEN"),
+		DevSeed:            os.Getenv("TESSERA_DEV_SEED") == "true",
+		IntrospectionToken: os.Getenv("TESSERA_INTROSPECTION_TOKEN"),
+		ShutdownTimeout:    10 * time.Second,
 	}
 	if c.DatabaseURL == "" {
 		return Config{}, errors.New("DATABASE_URL is required")

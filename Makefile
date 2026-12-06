@@ -3,7 +3,8 @@
 DATABASE_URL ?= postgres://tessera:tessera@localhost:5433/tessera?sslmode=disable
 TESSERA_URL ?= http://localhost:8080
 TESSERA_ADMIN_TOKEN ?= dev-admin-token-change-me
-export TESSERA_URL TESSERA_ADMIN_TOKEN
+TESSERA_INTROSPECTION_TOKEN ?= dev-introspection-token-change-me
+export TESSERA_URL TESSERA_ADMIN_TOKEN TESSERA_INTROSPECTION_TOKEN
 
 help: ## Show targets
 	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-10s %s\n", $$1, $$2}'

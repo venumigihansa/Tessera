@@ -49,6 +49,9 @@ type Agent struct {
 	Status       Status          `json:"status"`
 	CreatedAt    time.Time       `json:"created_at"`
 	UpdatedAt    time.Time       `json:"updated_at"`
+	// TokensRevokedAt: every token involving this agent issued at or before
+	// this time is revoked (set by the kill switch).
+	TokensRevokedAt *time.Time `json:"tokens_revoked_at,omitempty"`
 }
 
 // PublicKey returns the agent's ES256 verification key.
@@ -119,7 +122,7 @@ type Store struct {
 
 func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
-const columns = "id, name, owner, public_jwk, scope_ceiling, status, created_at, updated_at"
+const columns = "id, name, owner, public_jwk, scope_ceiling, status, created_at, updated_at, tokens_revoked_at"
 
 // Create registers a new, active agent.
 func (s *Store) Create(ctx context.Context, n NewAgent) (*Agent, error) {
@@ -179,6 +182,14 @@ func (s *Store) SetStatus(ctx context.Context, id string, st Status) (*Agent, er
 		"UPDATE agents SET status = $2, updated_at = now() WHERE id = $1 RETURNING "+columns, id, st))
 }
 
+// Revoke is the kill switch: the agent is disabled (no new tokens) and every
+// token it is part of, issued up to now, becomes invalid.
+func (s *Store) Revoke(ctx context.Context, id string) (*Agent, error) {
+	return scan(s.pool.QueryRow(ctx,
+		`UPDATE agents SET status = 'disabled', tokens_revoked_at = now(), updated_at = now()
+		 WHERE id = $1 RETURNING `+columns, id))
+}
+
 // Delete removes an agent.
 func (s *Store) Delete(ctx context.Context, id string) error {
 	tag, err := s.pool.Exec(ctx, "DELETE FROM agents WHERE id = $1", id)
@@ -194,7 +205,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 func scan(row pgx.Row) (*Agent, error) {
 	var a Agent
 	var jwkJSON []byte
-	err := row.Scan(&a.ID, &a.Name, &a.Owner, &jwkJSON, &a.ScopeCeiling, &a.Status, &a.CreatedAt, &a.UpdatedAt)
+	err := row.Scan(&a.ID, &a.Name, &a.Owner, &jwkJSON, &a.ScopeCeiling, &a.Status, &a.CreatedAt, &a.UpdatedAt, &a.TokensRevokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}

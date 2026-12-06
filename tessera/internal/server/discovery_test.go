@@ -46,10 +46,8 @@ func TestMetadata(t *testing.T) {
 	if m["client_id_metadata_document_supported"] != false {
 		t.Fatal("client_id_metadata_document_supported must be false until CIMD is built")
 	}
-	for _, field := range []string{"revocation_endpoint", "introspection_endpoint"} {
-		if _, ok := m[field]; ok {
-			t.Fatalf("%s advertised before it is implemented", field)
-		}
+	if m["revocation_endpoint"] != testIssuer+"/revoke" || m["introspection_endpoint"] != testIssuer+"/introspect" {
+		t.Fatal("revocation and introspection endpoints must be advertised")
 	}
 
 	has := func(field, want string) bool {
@@ -59,8 +57,8 @@ func TestMetadata(t *testing.T) {
 	if !has("grant_types_supported", "authorization_code") || !has("grant_types_supported", "client_credentials") {
 		t.Fatal("implemented grants not advertised")
 	}
-	if has("grant_types_supported", GrantTypeTokenExchange) {
-		t.Fatal("token exchange advertised before it is implemented (Phase 1d)")
+	if !has("grant_types_supported", GrantTypeTokenExchange) {
+		t.Fatal("token exchange grant not advertised")
 	}
 	if !has("code_challenge_methods_supported", "S256") || has("code_challenge_methods_supported", "plain") {
 		t.Fatal("PKCE must be S256 only")

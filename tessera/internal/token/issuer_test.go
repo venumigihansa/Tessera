@@ -112,3 +112,29 @@ func TestIssueRequiresFields(t *testing.T) {
 		}
 	}
 }
+
+func TestDelegatedTokenFields(t *testing.T) {
+	iss, set := setup(t)
+	notAfter := time.Now().Add(90 * time.Second)
+	raw, _, err := iss.Issue(Request{
+		Subject: "usr_alice", Audience: "http://mail.test", ClientID: "agt_b", Scopes: []string{"mail:read"},
+		Act:      &tokencheck.Actor{Sub: "agt_b", Act: &tokencheck.Actor{Sub: "agt_a"}},
+		NotAfter: notAfter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := validator(t, set, "http://mail.test").Validate(context.Background(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Act.Chain(); len(got) != 2 || got[0] != "agt_b" || got[1] != "agt_a" {
+		t.Fatalf("act chain = %q", got)
+	}
+	if c.Expiry.Time().After(notAfter) {
+		t.Fatal("exp must be capped by NotAfter")
+	}
+	if _, _, err := iss.Issue(Request{Subject: "u", Audience: "a", ClientID: "c", NotAfter: time.Now().Add(-time.Second)}); err == nil {
+		t.Fatal("NotAfter in the past must fail")
+	}
+}

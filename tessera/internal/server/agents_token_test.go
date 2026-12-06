@@ -20,12 +20,14 @@ import (
 	"github.com/tessera-agent-id/tessera/pkg/clientassertion"
 	"github.com/tessera-agent-id/tessera/pkg/tokencheck"
 	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
+	"github.com/tessera-agent-id/tessera/tessera/internal/audit"
 	"github.com/tessera-agent-id/tessera/tessera/internal/authcode"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clients"
 	"github.com/tessera-agent-id/tessera/tessera/internal/consent"
 	"github.com/tessera-agent-id/tessera/tessera/internal/dbtest"
 	"github.com/tessera-agent-id/tessera/tessera/internal/keys"
+	"github.com/tessera-agent-id/tessera/tessera/internal/revocation"
 	"github.com/tessera-agent-id/tessera/tessera/internal/seed"
 	"github.com/tessera-agent-id/tessera/tessera/internal/session"
 	"github.com/tessera-agent-id/tessera/tessera/internal/token"
@@ -35,6 +37,8 @@ import (
 const (
 	testAdminToken   = "test-admin-token"
 	testMailResource = "http://mail.test"
+	// introspection credential used by the simulated Mail server in tests
+	testIntrospectionToken = "test-introspection-token"
 )
 
 // newDBServer builds a fully wired Server backed by an isolated test schema.
@@ -70,7 +74,12 @@ func newDBServer(t *testing.T) *Server {
 		Codes:      authcode.NewStore(pool),
 		Resources:  []string{testMailResource},
 		DevMode:    true,
-		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+
+		Revocations:        revocation.NewStore(pool),
+		Audit:              audit.New(pool),
+		IntrospectionToken: testIntrospectionToken,
+
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 }
 
