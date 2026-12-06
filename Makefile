@@ -1,4 +1,4 @@
-.PHONY: help build run test test-all attacks devagent vet fmt tidy up down logs health db-up clean
+.PHONY: help build run test test-all attacks devagent devlogin vet fmt tidy up down logs health db-up clean
 
 DATABASE_URL ?= postgres://tessera:tessera@localhost:5433/tessera?sslmode=disable
 TESSERA_URL ?= http://localhost:8080
@@ -16,6 +16,9 @@ run: db-up ## Run tessera locally against the Compose Postgres
 
 devagent: ## Register a demo agent (once) and log in with private_key_jwt
 	go run ./tessera/cmd/devagent
+
+devlogin: ## Log a user in through the browser (auth code + PKCE) and print the token
+	go run ./tessera/cmd/devlogin
 
 test: ## Run unit tests (database tests are skipped)
 	go test -race ./...

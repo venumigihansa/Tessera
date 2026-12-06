@@ -1,0 +1,32 @@
+{{define "top"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · Tessera</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #f4f5f7; color: #1d2330; margin: 0; }
+  main { max-width: 420px; margin: 8vh auto; background: #fff; border-radius: 10px; padding: 32px;
+         box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+  h1 { font-size: 1.3rem; margin: 0 0 4px; }
+  .sub { color: #5b6475; margin: 0 0 24px; }
+  label { display: block; font-size: .9rem; margin: 14px 0 4px; }
+  input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 9px 10px;
+         border: 1px solid #c8ccd4; border-radius: 6px; font-size: 1rem; }
+  button { padding: 10px 18px; border: 0; border-radius: 6px; font-size: 1rem; cursor: pointer; }
+  .primary { background: #2f5bea; color: #fff; }
+  .secondary { background: #e6e8ec; color: #1d2330; }
+  .actions { display: flex; gap: 10px; margin-top: 24px; }
+  .error { background: #fdecec; color: #a12020; padding: 10px 12px; border-radius: 6px; }
+  .hint { background: #f0f4ff; color: #2b3c7a; padding: 10px 12px; border-radius: 6px; font-size: .85rem; margin-top: 20px; }
+  ul.scopes { padding-left: 0; list-style: none; }
+  ul.scopes li { padding: 8px 0; border-bottom: 1px solid #eef0f3; }
+  ul.scopes li.new::after { content: "new"; margin-left: 8px; font-size: .75rem; background: #fff3cd;
+         color: #7a5b00; padding: 1px 6px; border-radius: 4px; }
+  code { font-size: .85rem; color: #5b6475; }
+  .meta { font-size: .85rem; color: #5b6475; }
+</style>
+</head>
+<body><main>{{end}}
+
+{{define "bottom"}}</main></body></html>{{end}}

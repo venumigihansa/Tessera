@@ -20,13 +20,22 @@ import (
 	"github.com/tessera-agent-id/tessera/pkg/clientassertion"
 	"github.com/tessera-agent-id/tessera/pkg/tokencheck"
 	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
+	"github.com/tessera-agent-id/tessera/tessera/internal/authcode"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
+	"github.com/tessera-agent-id/tessera/tessera/internal/clients"
+	"github.com/tessera-agent-id/tessera/tessera/internal/consent"
 	"github.com/tessera-agent-id/tessera/tessera/internal/dbtest"
 	"github.com/tessera-agent-id/tessera/tessera/internal/keys"
+	"github.com/tessera-agent-id/tessera/tessera/internal/seed"
+	"github.com/tessera-agent-id/tessera/tessera/internal/session"
 	"github.com/tessera-agent-id/tessera/tessera/internal/token"
+	"github.com/tessera-agent-id/tessera/tessera/internal/users"
 )
 
-const testAdminToken = "test-admin-token"
+const (
+	testAdminToken   = "test-admin-token"
+	testMailResource = "http://mail.test"
+)
 
 // newDBServer builds a fully wired Server backed by an isolated test schema.
 func newDBServer(t *testing.T) *Server {
@@ -42,6 +51,10 @@ func newDBServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	store := agents.NewStore(pool)
+	userStore, clientStore := users.NewStore(pool), clients.NewStore(pool)
+	if err := seed.Run(context.Background(), userStore, clientStore); err != nil {
+		t.Fatal(err)
+	}
 	return New(Options{
 		DB: pool, Keys: set, Issuer: testIssuer, Agents: store, Tokens: iss,
 		ClientAuth: clientauth.New(clientauth.Config{
@@ -50,6 +63,13 @@ func newDBServer(t *testing.T) *Server {
 			Audiences: []string{testIssuer, testIssuer + "/token"},
 		}),
 		AdminToken: testAdminToken,
+		Users:      userStore,
+		Clients:    clientStore,
+		Sessions:   session.NewStore(pool),
+		Consents:   consent.NewStore(pool),
+		Codes:      authcode.NewStore(pool),
+		Resources:  []string{testMailResource},
+		DevMode:    true,
 		Log:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 }

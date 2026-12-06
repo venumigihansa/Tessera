@@ -6,12 +6,18 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
+	"github.com/tessera-agent-id/tessera/tessera/internal/authcode"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
+	"github.com/tessera-agent-id/tessera/tessera/internal/clients"
+	"github.com/tessera-agent-id/tessera/tessera/internal/consent"
 	"github.com/tessera-agent-id/tessera/tessera/internal/keys"
+	"github.com/tessera-agent-id/tessera/tessera/internal/session"
 	"github.com/tessera-agent-id/tessera/tessera/internal/token"
+	"github.com/tessera-agent-id/tessera/tessera/internal/users"
 )
 
 // Pinger is satisfied by *pgxpool.Pool; abstracted so handlers can be tested without Postgres.
@@ -28,7 +34,17 @@ type Options struct {
 	Tokens     *token.Issuer
 	ClientAuth *clientauth.Verifier
 	AdminToken string // bearer token for /admin/*; empty disables the admin API
-	Log        *slog.Logger
+
+	// User login and consent (Phase 1c).
+	Users     *users.Store
+	Clients   *clients.Store
+	Sessions  *session.Store
+	Consents  *consent.Store
+	Codes     *authcode.Store
+	Resources []string // resource servers user tokens may be issued for (besides Tessera)
+	DevMode   bool     // show the seeded users on the login page
+
+	Log *slog.Logger
 }
 
 type Server struct {
@@ -40,8 +56,18 @@ type Server struct {
 	tokens     *token.Issuer
 	clientAuth *clientauth.Verifier
 	adminToken string
-	log        *slog.Logger
-	mux        *http.ServeMux
+
+	users         *users.Store
+	clients       *clients.Store
+	sessions      *session.Store
+	consents      *consent.Store
+	codes         *authcode.Store
+	resources     []string
+	devMode       bool
+	secureCookies bool
+
+	log *slog.Logger
+	mux *http.ServeMux
 }
 
 func New(o Options) *Server {
@@ -54,8 +80,20 @@ func New(o Options) *Server {
 		tokens:     o.Tokens,
 		clientAuth: o.ClientAuth,
 		adminToken: o.AdminToken,
-		log:        o.Log,
-		mux:        http.NewServeMux(),
+
+		users:     o.Users,
+		clients:   o.Clients,
+		sessions:  o.Sessions,
+		consents:  o.Consents,
+		codes:     o.Codes,
+		resources: o.Resources,
+		devMode:   o.DevMode,
+
+		log: o.Log,
+		mux: http.NewServeMux(),
+	}
+	if u, err := url.Parse(o.Issuer); err == nil && u.Scheme == "https" {
+		s.secureCookies = true
 	}
 	s.routes()
 	return s
@@ -70,6 +108,11 @@ func (s *Server) routes() {
 	// Discovery (RFC 8414) and Tessera's public signing keys (RFC 7517).
 	s.mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleMetadata)
 	s.mux.HandleFunc("GET /.well-known/jwks.json", s.handleJWKS)
+
+	// User login and consent: authorization code flow with PKCE.
+	s.mux.HandleFunc("GET /authorize", s.handleAuthorize)
+	s.mux.HandleFunc("POST /authorize/login", s.handleLogin)
+	s.mux.HandleFunc("POST /authorize/consent", s.handleConsent)
 
 	// Token endpoint (RFC 6749 §3.2).
 	s.mux.HandleFunc("POST /token", s.handleToken)

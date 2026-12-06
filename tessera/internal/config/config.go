@@ -21,6 +21,11 @@ type Config struct {
 	DatabaseURL string
 	// AdminToken guards the /admin API. Empty disables it.
 	AdminToken string
+	// Resources are the resource servers (e.g. the Mail MCP server) that
+	// user tokens may be issued for, from TESSERA_RESOURCES (comma-separated).
+	Resources []string
+	// DevSeed creates test users and clients at startup (TESSERA_DEV_SEED=true).
+	DevSeed bool
 	// ShutdownTimeout bounds graceful shutdown.
 	ShutdownTimeout time.Duration
 }
@@ -31,6 +36,7 @@ func Load() (Config, error) {
 		Issuer:          strings.TrimRight(getenv("TESSERA_ISSUER", "http://localhost:8080"), "/"),
 		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		AdminToken:      os.Getenv("TESSERA_ADMIN_TOKEN"),
+		DevSeed:         os.Getenv("TESSERA_DEV_SEED") == "true",
 		ShutdownTimeout: 10 * time.Second,
 	}
 	if c.DatabaseURL == "" {
@@ -38,6 +44,17 @@ func Load() (Config, error) {
 	}
 	if err := validateIssuer(c.Issuer); err != nil {
 		return Config{}, err
+	}
+	for _, r := range strings.Split(getenv("TESSERA_RESOURCES", "http://localhost:9001"), ",") {
+		r = strings.TrimSpace(r)
+		if r == "" {
+			continue
+		}
+		// RFC 8707 §2: an absolute URI without a fragment.
+		if u, err := url.Parse(r); err != nil || !u.IsAbs() || u.Host == "" || u.Fragment != "" {
+			return Config{}, fmt.Errorf("TESSERA_RESOURCES entry %q must be an absolute URL without a fragment", r)
+		}
+		c.Resources = append(c.Resources, r)
 	}
 	return c, nil
 }

@@ -24,6 +24,10 @@ services:
       TESSERA_ISSUER: "http://localhost:8080"
       # Dev-only admin token. Override via the environment for anything shared.
       TESSERA_ADMIN_TOKEN: "${TESSERA_ADMIN_TOKEN:-dev-admin-token-change-me}"
+      # Resource servers user tokens may target (the Mail MCP server, Phase 2).
+      TESSERA_RESOURCES: "http://localhost:9001"
+      # Dev-only: seeds test users (alice, bob / password) and OAuth clients.
+      TESSERA_DEV_SEED: "true"
       DATABASE_URL: "postgres://tessera:tessera@postgres:5432/tessera?sslmode=disable"
     ports:
       - "8080:8080"

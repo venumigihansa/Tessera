@@ -1,0 +1,17 @@
+{{template "top" .}}
+<h1>Allow {{.ClientName}}?</h1>
+<p class="sub">Signed in as <strong>{{.UserName}}</strong> ({{.UserEmail}})</p>
+<p><strong>{{.ClientName}}</strong> is asking to:</p>
+<ul class="scopes">
+{{range .Scopes}}  <li{{if .New}} class="new"{{end}}>{{.Description}} <code>{{.Name}}</code></li>
+{{end}}</ul>
+<p class="meta">Access is for <code>{{.Resource}}</code>. Tokens last 5 minutes.</p>
+<form method="post" action="/authorize/consent">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="request" value="{{.Request}}">
+  <div class="actions">
+    <button class="primary" type="submit" name="decision" value="allow">Allow</button>
+    <button class="secondary" type="submit" name="decision" value="deny">Deny</button>
+  </div>
+</form>
+{{template "bottom" .}}

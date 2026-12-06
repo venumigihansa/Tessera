@@ -40,7 +40,7 @@ type state struct {
 func main() {
 	base := flag.String("url", envOr("TESSERA_URL", "http://localhost:8080"), "Tessera base URL (must equal its issuer)")
 	admin := flag.String("admin-token", os.Getenv("TESSERA_ADMIN_TOKEN"), "admin token, used only to register")
-	ceiling := flag.String("ceiling", "mail:read mail:draft calendar:read", "scope ceiling to register with")
+	ceiling := flag.String("ceiling", "mail:read mail:draft", "scope ceiling to register with")
 	reqScope := flag.String("scope", "", "scope to request at login (default: the whole ceiling)")
 	file := flag.String("state", ".devagent.json", "where the agent's ID and private key are saved")
 	fresh := flag.Bool("new", false, "register a new agent even if one is saved")

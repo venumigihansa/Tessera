@@ -7,7 +7,9 @@ import (
 	"net/url"
 
 	"github.com/tessera-agent-id/tessera/pkg/clientassertion"
+	"github.com/tessera-agent-id/tessera/tessera/internal/authcode"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
+	"github.com/tessera-agent-id/tessera/tessera/internal/clients"
 	"github.com/tessera-agent-id/tessera/tessera/internal/scope"
 	"github.com/tessera-agent-id/tessera/tessera/internal/token"
 )
@@ -43,14 +45,111 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch gt := form.Get("grant_type"); gt {
+	case "authorization_code":
+		s.authorizationCode(w, r, form)
 	case "client_credentials":
 		s.clientCredentials(w, r, form)
 	case "":
 		writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "grant_type is required")
 	default:
-		// authorization_code (1c) and token-exchange (1d) are added later.
+		// No password grant, ever (RFC 9700). Token exchange arrives in 1d.
 		writeOAuthError(w, http.StatusBadRequest, errUnsupportedGrantType, "")
 	}
+}
+
+// authorizationCode exchanges a code from /authorize for a user token
+// (RFC 6749 §4.1.3 + PKCE RFC 7636 §4.5 + RFC 8707).
+func (s *Server) authorizationCode(w http.ResponseWriter, r *http.Request, form url.Values) {
+	// Public clients identify themselves with client_id; PKCE replaces a secret.
+	clientID := form.Get("client_id")
+	if clientID == "" {
+		writeOAuthError(w, http.StatusUnauthorized, errInvalidClient, "client_id is required")
+		return
+	}
+	client, err := s.clients.Get(r.Context(), clientID)
+	if errors.Is(err, clients.ErrNotFound) {
+		s.log.Info("token request from unknown client", "client_id", clientID)
+		writeOAuthError(w, http.StatusUnauthorized, errInvalidClient, "unknown client")
+		return
+	}
+	if err != nil {
+		s.log.Error("client lookup", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, errServerError, "")
+		return
+	}
+	rawCode, verifier := form.Get("code"), form.Get("code_verifier")
+	if rawCode == "" || verifier == "" {
+		writeOAuthError(w, http.StatusBadRequest, errInvalidRequest, "code and code_verifier are required")
+		return
+	}
+	if len(form["resource"]) > 1 {
+		writeOAuthError(w, http.StatusBadRequest, errInvalidTarget, "only one resource is supported")
+		return
+	}
+
+	// Redeem first: the code is burned even if a later check fails, so an
+	// attacker gets exactly one guess at the PKCE verifier.
+	code, err := s.codes.Redeem(r.Context(), rawCode)
+	switch {
+	case errors.Is(err, authcode.ErrReused):
+		// RFC 9700 §4.2.4: reuse means the code leaked. The token issued the
+		// first time should be revoked; that arrives with revocation in 1e.
+		s.log.Warn("authorization code reuse detected", "client_id", clientID,
+			"code_client_id", code.ClientID, "user_id", code.UserID, "first_token_jti", code.IssuedJTI)
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code is invalid")
+		return
+	case errors.Is(err, authcode.ErrInvalid):
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code is invalid")
+		return
+	case err != nil:
+		s.log.Error("redeem code", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, errServerError, "")
+		return
+	}
+
+	deny := func(reason string) {
+		s.log.Info("authorization code rejected", "client_id", clientID, "user_id", code.UserID, "reason", reason)
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "authorization code is invalid")
+	}
+	if code.ClientID != client.ID {
+		deny("code was issued to another client")
+		return
+	}
+	if form.Get("redirect_uri") != code.RedirectURI { // exact match with the authorize request
+		deny("redirect_uri mismatch")
+		return
+	}
+	if !authcode.VerifyPKCE(verifier, code.CodeChallenge) {
+		deny("PKCE verifier does not match")
+		return
+	}
+	if res := form.Get("resource"); res != "" && res != code.Resource {
+		writeOAuthError(w, http.StatusBadRequest, errInvalidTarget, "resource differs from the authorization request")
+		return
+	}
+
+	raw, claims, err := s.tokens.Issue(token.Request{
+		Subject:  code.UserID,
+		Audience: code.Resource,
+		ClientID: client.ID,
+		Scopes:   code.Scopes,
+	})
+	if err != nil {
+		s.log.Error("issue token", "err", err)
+		writeOAuthError(w, http.StatusInternalServerError, errServerError, "")
+		return
+	}
+	if err := s.codes.SetIssuedJTI(r.Context(), rawCode, claims.ID); err != nil {
+		s.log.Error("record issued jti", "err", err)
+	}
+	s.log.Info("token issued", "grant_type", "authorization_code", "jti", claims.ID, "sub", claims.Subject,
+		"client_id", claims.ClientID, "aud", code.Resource, "scope", claims.Scope)
+	writeJSON(w, http.StatusOK, tokenResponse{
+		AccessToken: raw,
+		TokenType:   "Bearer",
+		ExpiresIn:   int(claims.Expiry.Time().Sub(claims.IssuedAt.Time()).Seconds()),
+		Scope:       claims.Scope,
+	})
 }
 
 // clientCredentials lets a registered agent log in with private_key_jwt and

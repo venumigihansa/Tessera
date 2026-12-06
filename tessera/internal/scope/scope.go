@@ -9,9 +9,22 @@ import (
 )
 
 // Supported are the permissions the MCP servers understand.
-var Supported = []string{
-	"mail:read", "mail:draft", "mail:send", "mail:send:external",
-	"calendar:read", "calendar:write",
+var Supported = []string{"mail:read", "mail:draft", "mail:send", "mail:send:external"}
+
+// Descriptions are the human-readable texts shown on the consent screen.
+var Descriptions = map[string]string{
+	"mail:read":          "Read your emails",
+	"mail:draft":         "Write email drafts (not send them)",
+	"mail:send":          "Send emails to @acme.com addresses",
+	"mail:send:external": "Send emails to addresses outside acme.com",
+}
+
+// Describe returns the consent-screen text for s.
+func Describe(s string) string {
+	if d, ok := Descriptions[s]; ok {
+		return d
+	}
+	return s
 }
 
 // Parse splits a space-separated scope string, dropping duplicates and

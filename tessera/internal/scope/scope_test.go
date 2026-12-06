@@ -16,7 +16,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	if err := Validate([]string{"mail:read", "calendar:write"}); err != nil {
+	if err := Validate([]string{"mail:read", "mail:send:external"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := Validate([]string{"mail:read", "admin"}); err == nil {
@@ -45,7 +45,7 @@ func TestIsSubset(t *testing.T) {
 }
 
 func TestIntersect(t *testing.T) {
-	got := Intersect([]string{"mail:send", "mail:read", "calendar:read"}, []string{"mail:read", "mail:send"})
+	got := Intersect([]string{"mail:send", "mail:read", "mail:draft"}, []string{"mail:read", "mail:send"})
 	if !slices.Equal(got, []string{"mail:send", "mail:read"}) {
 		t.Fatalf("Intersect = %q", got)
 	}

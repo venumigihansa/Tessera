@@ -1,0 +1,15 @@
+{{template "top" .}}
+<h1>Sign in to Tessera</h1>
+<p class="sub"><strong>{{.ClientName}}</strong> wants to act on your behalf.</p>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+<form method="post" action="/authorize/login">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="request" value="{{.Request}}">
+  <label for="username">Username</label>
+  <input type="text" id="username" name="username" value="{{.Username}}" autocomplete="username" autofocus required>
+  <label for="password">Password</label>
+  <input type="password" id="password" name="password" autocomplete="current-password" required>
+  <div class="actions"><button class="primary" type="submit">Sign in</button></div>
+</form>
+{{if .DevHint}}<p class="hint">Development users: <strong>alice</strong> or <strong>bob</strong>, password <strong>{{.DevPassword}}</strong></p>{{end}}
+{{template "bottom" .}}

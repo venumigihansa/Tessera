@@ -19,12 +19,18 @@ import (
 	"time"
 
 	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
+	"github.com/tessera-agent-id/tessera/tessera/internal/authcode"
 	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
+	"github.com/tessera-agent-id/tessera/tessera/internal/clients"
 	"github.com/tessera-agent-id/tessera/tessera/internal/config"
+	"github.com/tessera-agent-id/tessera/tessera/internal/consent"
 	"github.com/tessera-agent-id/tessera/tessera/internal/db"
 	"github.com/tessera-agent-id/tessera/tessera/internal/keys"
+	"github.com/tessera-agent-id/tessera/tessera/internal/seed"
 	"github.com/tessera-agent-id/tessera/tessera/internal/server"
+	"github.com/tessera-agent-id/tessera/tessera/internal/session"
 	"github.com/tessera-agent-id/tessera/tessera/internal/token"
+	"github.com/tessera-agent-id/tessera/tessera/internal/users"
 )
 
 func main() {
@@ -77,6 +83,14 @@ func run(log *slog.Logger) error {
 		log.Warn("TESSERA_ADMIN_TOKEN not set; admin API disabled")
 	}
 
+	userStore, clientStore := users.NewStore(pool), clients.NewStore(pool)
+	if cfg.DevSeed {
+		if err := seed.Run(ctx, userStore, clientStore); err != nil {
+			return err
+		}
+		log.Warn("development seed data loaded (TESSERA_DEV_SEED=true): test users and clients exist")
+	}
+
 	srv := &http.Server{
 		Addr: cfg.Addr,
 		Handler: server.New(server.Options{
@@ -87,6 +101,13 @@ func run(log *slog.Logger) error {
 			Tokens:     issuer,
 			ClientAuth: verifier,
 			AdminToken: cfg.AdminToken,
+			Users:      userStore,
+			Clients:    clientStore,
+			Sessions:   session.NewStore(pool),
+			Consents:   consent.NewStore(pool),
+			Codes:      authcode.NewStore(pool),
+			Resources:  cfg.Resources,
+			DevMode:    cfg.DevSeed,
 			Log:        log,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
