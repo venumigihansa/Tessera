@@ -1,0 +1,139 @@
+// Command tessera runs the Tessera Agent ID service.
+//
+// Usage:
+//
+//	tessera              start the server
+//	tessera healthcheck  probe /healthz on the local server (used by Docker HEALTHCHECK)
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
+	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
+	"github.com/tessera-agent-id/tessera/tessera/internal/config"
+	"github.com/tessera-agent-id/tessera/tessera/internal/db"
+	"github.com/tessera-agent-id/tessera/tessera/internal/keys"
+	"github.com/tessera-agent-id/tessera/tessera/internal/server"
+	"github.com/tessera-agent-id/tessera/tessera/internal/token"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(log); err != nil {
+		log.Error("tessera exited", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if err := db.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	keySet, err := keys.LoadOrCreate(ctx, pool)
+	if err != nil {
+		return err
+	}
+	log.Info("signing key loaded", "kid", keySet.Active.KID, "issuer", cfg.Issuer)
+
+	issuer, err := token.NewIssuer(cfg.Issuer, keySet.Active)
+	if err != nil {
+		return err
+	}
+	agentStore := agents.NewStore(pool)
+	verifier := clientauth.New(clientauth.Config{
+		Agents:    agentStore,
+		Replay:    clientauth.NewPGReplayStore(pool),
+		Audiences: []string{cfg.Issuer, cfg.Issuer + "/token"},
+	})
+	if cfg.AdminToken == "" {
+		log.Warn("TESSERA_ADMIN_TOKEN not set; admin API disabled")
+	}
+
+	srv := &http.Server{
+		Addr: cfg.Addr,
+		Handler: server.New(server.Options{
+			DB:         pool,
+			Keys:       keySet,
+			Issuer:     cfg.Issuer,
+			Agents:     agentStore,
+			Tokens:     issuer,
+			ClientAuth: verifier,
+			AdminToken: cfg.AdminToken,
+			Log:        log,
+		}),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("tessera listening", "addr", cfg.Addr)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+	}
+
+	log.Info("shutting down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancel()
+	return srv.Shutdown(shutCtx)
+}
+
+func healthcheck() int {
+	addr := os.Getenv("TESSERA_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get("http://" + addr + "/healthz")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, "unhealthy:", resp.Status)
+		return 1
+	}
+	return 0
+}

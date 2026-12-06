@@ -1,0 +1,35 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: tessera
+      POSTGRES_PASSWORD: tessera
+      POSTGRES_DB: tessera
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tessera -d tessera"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  tessera:
+    build:
+      context: .
+      dockerfile: deploy/tessera.Dockerfile
+    environment:
+      TESSERA_ADDR: ":8080"
+      TESSERA_ISSUER: "http://localhost:8080"
+      # Dev-only admin token. Override via the environment for anything shared.
+      TESSERA_ADMIN_TOKEN: "${TESSERA_ADMIN_TOKEN:-dev-admin-token-change-me}"
+      DATABASE_URL: "postgres://tessera:tessera@postgres:5432/tessera?sslmode=disable"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:

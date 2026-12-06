@@ -1,0 +1,109 @@
+// Package server wires Tessera's HTTP routes.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
+	"github.com/tessera-agent-id/tessera/tessera/internal/clientauth"
+	"github.com/tessera-agent-id/tessera/tessera/internal/keys"
+	"github.com/tessera-agent-id/tessera/tessera/internal/token"
+)
+
+// Pinger is satisfied by *pgxpool.Pool; abstracted so handlers can be tested without Postgres.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
+// Options are the Server's dependencies.
+type Options struct {
+	DB         Pinger
+	Keys       *keys.Set
+	Issuer     string // Tessera's public base URL
+	Agents     *agents.Store
+	Tokens     *token.Issuer
+	ClientAuth *clientauth.Verifier
+	AdminToken string // bearer token for /admin/*; empty disables the admin API
+	Log        *slog.Logger
+}
+
+type Server struct {
+	db         Pinger
+	keys       *keys.Set
+	issuer     string
+	metadata   Metadata
+	agents     *agents.Store
+	tokens     *token.Issuer
+	clientAuth *clientauth.Verifier
+	adminToken string
+	log        *slog.Logger
+	mux        *http.ServeMux
+}
+
+func New(o Options) *Server {
+	s := &Server{
+		db:         o.DB,
+		keys:       o.Keys,
+		issuer:     o.Issuer,
+		metadata:   NewMetadata(o.Issuer),
+		agents:     o.Agents,
+		tokens:     o.Tokens,
+		clientAuth: o.ClientAuth,
+		adminToken: o.AdminToken,
+		log:        o.Log,
+		mux:        http.NewServeMux(),
+	}
+	s.routes()
+	return s
+}
+
+func (s *Server) routes() {
+	// Liveness: the process is up and serving. Does not touch dependencies.
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	// Readiness: dependencies (Postgres) are reachable.
+	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+
+	// Discovery (RFC 8414) and Tessera's public signing keys (RFC 7517).
+	s.mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleMetadata)
+	s.mux.HandleFunc("GET /.well-known/jwks.json", s.handleJWKS)
+
+	// Token endpoint (RFC 6749 §3.2).
+	s.mux.HandleFunc("POST /token", s.handleToken)
+
+	// Admin API: the agent registry.
+	s.mux.HandleFunc("POST /admin/agents", s.requireAdmin(s.handleCreateAgent))
+	s.mux.HandleFunc("GET /admin/agents", s.requireAdmin(s.handleListAgents))
+	s.mux.HandleFunc("GET /admin/agents/{id}", s.requireAdmin(s.handleGetAgent))
+	s.mux.HandleFunc("POST /admin/agents/{id}/disable", s.requireAdmin(s.handleSetAgentStatus(agents.StatusDisabled)))
+	s.mux.HandleFunc("POST /admin/agents/{id}/enable", s.requireAdmin(s.handleSetAgentStatus(agents.StatusActive)))
+	s.mux.HandleFunc("DELETE /admin/agents/{id}", s.requireAdmin(s.handleDeleteAgent))
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.db.Ping(ctx); err != nil {
+		s.log.Warn("readiness check failed", "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "database": "down"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "database": "up"})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
