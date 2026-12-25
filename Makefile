@@ -1,4 +1,4 @@
-.PHONY: help build run run-mail run-agent run-dashboard policy-test test test-all attacks demo demo-reset revocation-timing devagent devlogin vet fmt tidy up down logs health db-up clean
+.PHONY: help build run run-mail run-agent run-dashboard policy-test test test-all attacks demo demo-reset revocation-timing devagent devlogin vet fmt tidy up down logs health db-up clean jenkins-up jenkins-down
 
 DATABASE_URL ?= postgres://tessera:tessera@localhost:5433/tessera?sslmode=disable
 TESSERA_URL ?= http://localhost:8080
@@ -92,3 +92,10 @@ db-up: ## Start only Postgres
 
 clean: ## Remove build output
 	rm -rf bin
+
+jenkins-up: ## Start a local Jenkins on :8090 that runs the Jenkinsfile (admin / admin)
+	docker compose -f deploy/jenkins/docker-compose.yml up --build -d
+	@echo "Jenkins: http://localhost:8090 (builds the committed main branch)"
+
+jenkins-down: ## Stop the local Jenkins (keeps its data; add -v to wipe it)
+	docker compose -f deploy/jenkins/docker-compose.yml down

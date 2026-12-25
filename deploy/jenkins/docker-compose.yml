@@ -1,0 +1,28 @@
+# Local Jenkins for Tessera: `make jenkins-up`, then http://localhost:8090
+# (admin / $JENKINS_ADMIN_PASSWORD, default "admin").
+name: tessera-jenkins
+
+services:
+  jenkins:
+    build: .
+    # Root inside the container so it can use the host's Docker socket.
+    # Local use only: access to the socket is root-equivalent on the host.
+    user: root
+    ports:
+      - "127.0.0.1:8090:8080"
+    environment:
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:-admin}
+      TESSERA_REPO_URL: ${TESSERA_REPO_URL:-file:///repo}
+      # No setup wizard (casc.yaml configures everything); allow checking
+      # out the bind-mounted local repository.
+      JAVA_OPTS: >-
+        -Djenkins.install.runSetupWizard=false
+        -Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The repository Jenkins builds (its committed main branch).
+      - ${TESSERA_REPO_DIR:-../..}:/repo:ro
+
+volumes:
+  jenkins_home:

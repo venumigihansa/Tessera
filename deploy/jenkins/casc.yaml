@@ -1,0 +1,43 @@
+# Jenkins configuration as code: no setup wizard, one admin user, and the
+# "tessera" pipeline job, which runs the repository's Jenkinsfile and polls
+# for new commits on main every 2 minutes.
+jenkins:
+  systemMessage: "Tessera CI (local)"
+  numExecutors: 4
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: admin
+          password: "${JENKINS_ADMIN_PASSWORD}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+
+unclassified:
+  location:
+    url: "http://localhost:8090/"
+
+jobs:
+  - script: |
+      pipelineJob('tessera') {
+        description('Format, vet, policy tests, Go tests (race detector, real Postgres), service images.')
+        definition {
+          cpsScm {
+            scm {
+              git {
+                remote { url('${TESSERA_REPO_URL:-file:///repo}') }
+                branch('*/main')
+              }
+            }
+            scriptPath('Jenkinsfile')
+          }
+        }
+        properties {
+          pipelineTriggers {
+            triggers {
+              pollSCM { scmpoll_spec('H/2 * * * *') }
+            }
+          }
+        }
+      }
