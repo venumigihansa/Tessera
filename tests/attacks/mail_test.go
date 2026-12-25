@@ -286,3 +286,24 @@ func TestAttack_RevokedAgentAtRealMailServer(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// Phase 3 (policy): an agent over the hourly send limit gets 403.
+func TestAttack_AgentOverHourlySendLimit(t *testing.T) {
+	_, token := mailToken(t, "mail:read mail:send", "mail:read", "mail:send")
+	cs := mcpConnect(t, mailURL()+"/mcp", token)
+	args := map[string]any{"to": []string{"sam@acme.com"}, "subject": "status", "body": "update"}
+	for i := 1; i <= 5; i++ {
+		if res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "send_email", Arguments: args}); err != nil || res.IsError {
+			t.Fatalf("send %d within the limit: %v %+v", i, err, res)
+		}
+	}
+	resp := mailCall(t, token, "send_email", args)
+	var body struct {
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if resp.StatusCode != 403 || body.Error != "policy_denied" || !strings.Contains(body.Description, "per hour") {
+		t.Fatalf("ATTACK SUCCEEDED: 6th send got %d %+v", resp.StatusCode, body)
+	}
+}

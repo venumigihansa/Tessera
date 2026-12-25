@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tessera-agent-id/tessera/pkg/pgmigrate"
@@ -188,10 +189,20 @@ type Decision struct {
 	Decision string         `json:"decision"` // allow | deny
 	Reason   string         `json:"reason"`
 	Details  map[string]any `json:"details,omitempty"`
+	// PolicyVersion is the hash of the policy files that decided, if the policy was asked.
+	PolicyVersion string `json:"policy_version,omitempty"`
 }
 
 // RecordDecision appends to the decision log.
 func (s *Store) RecordDecision(ctx context.Context, d Decision) error {
+	return insertDecision(ctx, s.pool, d)
+}
+
+type execer interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func insertDecision(ctx context.Context, db execer, d Decision) error {
 	if d.Actors == nil {
 		d.Actors = []string{}
 	}
@@ -202,10 +213,10 @@ func (s *Store) RecordDecision(ctx context.Context, d Decision) error {
 	if d.Details == nil {
 		details = []byte("{}")
 	}
-	_, err = s.pool.Exec(ctx, `
-		INSERT INTO decisions (jti, sub, client_id, actors, tool, decision, reason, details)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		d.JTI, d.Subject, d.ClientID, d.Actors, d.Tool, d.Decision, d.Reason, details)
+	_, err = db.Exec(ctx, `
+		INSERT INTO decisions (jti, sub, client_id, actors, tool, decision, reason, details, policy_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		d.JTI, d.Subject, d.ClientID, d.Actors, d.Tool, d.Decision, d.Reason, details, d.PolicyVersion)
 	return err
 }
 
@@ -215,20 +226,40 @@ func (s *Store) Decisions(ctx context.Context, jti string, limit int) ([]Decisio
 		limit = 100
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT at, jti, sub, client_id, actors, tool, decision, reason, details
+		SELECT at, jti, sub, client_id, actors, tool, decision, reason, details, policy_version
 		FROM decisions WHERE ($1 = '' OR jti = $1) ORDER BY id DESC LIMIT $2`, jti, limit)
 	if err != nil {
 		return nil, err
 	}
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Decision, error) {
 		var d Decision
-		err := row.Scan(&d.At, &d.JTI, &d.Subject, &d.ClientID, &d.Actors, &d.Tool, &d.Decision, &d.Reason, &d.Details)
+		err := row.Scan(&d.At, &d.JTI, &d.Subject, &d.ClientID, &d.Actors, &d.Tool, &d.Decision, &d.Reason, &d.Details, &d.PolicyVersion)
 		return d, err
 	})
 	if out == nil {
 		out = []Decision{}
 	}
 	return out, err
+}
+
+// DecideCounted gives decide the number of calls to tool the agent was
+// allowed within the last window, and records the decision it returns, in one
+// transaction holding a per-agent lock. Concurrent calls by the same agent are
+// serialized, so racing requests can't push it past a limit.
+func (s *Store) DecideCounted(ctx context.Context, clientID, tool string, window time.Duration, decide func(n int) Decision) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 7311102))", clientID+"/"+tool); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FROM decisions
+			WHERE client_id = $1 AND tool = $2 AND decision = 'allow' AND at > now() - make_interval(secs => $3)`,
+			clientID, tool, window.Seconds()).Scan(&n); err != nil {
+			return err
+		}
+		return insertDecision(ctx, tx, decide(n))
+	})
 }
 
 // NewID returns "msg_" followed by 64 random bits in hex.

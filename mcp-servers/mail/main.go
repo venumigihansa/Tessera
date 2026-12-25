@@ -61,6 +61,13 @@ func run(log *slog.Logger) error {
 		log.Info("demo mailboxes seeded")
 	}
 
+	engine, err := policy.LoadOPA(ctx, cfg.PolicyDir, log)
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	log.Info("policy loaded", "dir", cfg.PolicyDir, "version", engine.Version())
+	go engine.Watch(ctx, cfg.PolicyReload)
+
 	validator, err := server.NewValidator(cfg.Issuer, cfg.Resource,
 		tokencheck.NewRemoteJWKS(cfg.TesseraURL+"/.well-known/jwks.json"),
 		&tokencheck.Introspection{URL: cfg.TesseraURL + "/introspect", Token: cfg.IntrospectionToken})
@@ -69,7 +76,7 @@ func run(log *slog.Logger) error {
 	}
 	srv, err := server.New(server.Options{
 		Resource: cfg.Resource, Issuer: cfg.Issuer, Validator: validator,
-		Store: st, Policy: policy.Go{}, Logger: log,
+		Store: st, Policy: engine, Logger: log,
 	})
 	if err != nil {
 		return err

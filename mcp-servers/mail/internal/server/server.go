@@ -69,7 +69,7 @@ func New(o Options) (*Server, error) {
 		return nil, errors.New("mail server: Resource, Issuer, Validator and Store are required")
 	}
 	if o.Policy == nil {
-		o.Policy = policy.Go{}
+		return nil, errors.New("mail server: a policy engine is required")
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -115,7 +115,7 @@ func New(o Options) (*Server, error) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "database unavailable"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ready", "policy_version": s.policy.Version()})
 	})
 	return s, nil
 }

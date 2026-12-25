@@ -50,6 +50,10 @@ func (f *fakeRevocation) Active(_ context.Context, _, jti string) (bool, error) 
 	return !f.revoked[jti], nil
 }
 
+// policyDir is the repo's real policy, so these tests exercise it. Tests that
+// edit a policy point newEnvWithPolicy at a copy.
+var policyDir = "../../../../policies"
+
 type env struct {
 	t       *testing.T
 	s       *Server
@@ -57,9 +61,15 @@ type env struct {
 	key     *ecdsa.PrivateKey
 	revoked *fakeRevocation
 	store   *store.Store
+	engine  *policy.OPA
 }
 
 func newEnv(t *testing.T) *env {
+	t.Helper()
+	return newEnvWithPolicy(t, policyDir)
+}
+
+func newEnvWithPolicy(t *testing.T, policyDir string) *env {
 	t.Helper()
 	st := store.New(pgtest.New(t, store.Migrate))
 	if err := st.Seed(context.Background()); err != nil {
@@ -71,14 +81,18 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	engine, err := policy.LoadOPA(context.Background(), policyDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s, err := New(Options{Resource: testResource, Issuer: testIssuer, Validator: v, Store: st,
-		Policy: policy.Go{}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Policy: engine, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(s)
 	t.Cleanup(ts.Close)
-	return &env{t: t, s: s, ts: ts, key: key, revoked: rev, store: st}
+	return &env{t: t, s: s, ts: ts, key: key, revoked: rev, store: st, engine: engine}
 }
 
 // tok describes a token to mint; zero values mean "a valid delegated token".

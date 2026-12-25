@@ -140,7 +140,10 @@ func (s *Server) sendEmail(ctx context.Context, req *mcp.CallToolRequest, in com
 	}
 	// Defence in depth: the gate already ran the policy on the raw JSON; run
 	// it again on exactly the recipients about to be used.
-	pd, err := s.policy.Decide(ctx, policyInput(c, "send_email", map[string]any{"to": m.To}))
+	// The same context the gate used (e.g. sends_last_hour), so this check
+	// doesn't count the call the gate just allowed.
+	pctx, _ := req.Extra.TokenInfo.Extra[policyContextKey].(map[string]any)
+	pd, err := s.policy.Decide(ctx, policyInput(c, "send_email", map[string]any{"to": m.To}, pctx))
 	if err != nil || !pd.Allow {
 		return nil, composeOutput{}, fmt.Errorf("denied by policy: %s", pd.Reason)
 	}

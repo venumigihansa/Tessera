@@ -31,6 +31,10 @@ type Config struct {
 	Schema      string
 	// Seed creates the demo mailboxes and emails (MAIL_SEED=true).
 	Seed bool
+	// PolicyDir holds the Rego policy (MAIL_POLICY_DIR, default "policies");
+	// it is re-read every PolicyReload (MAIL_POLICY_RELOAD, default 1s).
+	PolicyDir    string
+	PolicyReload time.Duration
 	// ShutdownTimeout bounds graceful shutdown.
 	ShutdownTimeout time.Duration
 }
@@ -46,9 +50,15 @@ func Load() (Config, error) {
 		DatabaseURL:        os.Getenv("DATABASE_URL"),
 		Schema:             getenv("MAIL_DB_SCHEMA", "mail"),
 		Seed:               os.Getenv("MAIL_SEED") == "true",
+		PolicyDir:          getenv("MAIL_POLICY_DIR", "policies"),
 		ShutdownTimeout:    10 * time.Second,
 	}
 	c.TesseraURL = strings.TrimRight(getenv("TESSERA_URL", c.Issuer), "/")
+	reload, err := time.ParseDuration(getenv("MAIL_POLICY_RELOAD", "1s"))
+	if err != nil || reload < 100*time.Millisecond {
+		return Config{}, fmt.Errorf("MAIL_POLICY_RELOAD must be a duration of at least 100ms")
+	}
+	c.PolicyReload = reload
 	switch {
 	case c.DatabaseURL == "":
 		return Config{}, errors.New("DATABASE_URL is required")

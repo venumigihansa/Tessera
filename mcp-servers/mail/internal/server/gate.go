@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
 
@@ -21,8 +23,9 @@ import (
 // Keys in auth.TokenInfo.Extra. The TokenInfo is created per HTTP request by
 // verify, and the MCP SDK hands that same TokenInfo to the tool handler.
 const (
-	claimsKey     = "tessera.claims"
-	authorizedKey = "tessera.authorized_tool"
+	claimsKey        = "tessera.claims"
+	authorizedKey    = "tessera.authorized_tool"
+	policyContextKey = "tessera.policy_context"
 )
 
 const maxBody = 1 << 20
@@ -117,29 +120,70 @@ func (s *Server) gate(next http.Handler) http.Handler {
 			return
 		}
 
-		pd, err := s.policy.Decide(r.Context(), policyInput(c, call.Params.Name, call.Params.Arguments))
-		if err != nil {
-			s.log.Error("policy evaluation failed", "err", err)
-			d.Decision, d.Reason = "deny", "policy error"
-			_ = s.record(r.Context(), d)
-			writeJSON(w, http.StatusInternalServerError, oauthError{"server_error", "policy evaluation failed"})
-			return
+		args := call.Params.Arguments
+		if args == nil {
+			args = map[string]any{}
 		}
-		if !pd.Allow {
-			d.Decision, d.Reason = "deny", "policy: "+pd.Reason
-			_ = s.record(r.Context(), d)
-			writeJSON(w, http.StatusForbidden, oauthError{"policy_denied", pd.Reason})
-			return
+		if call.Params.Name == "send_email" {
+			// Input validation before policy: the policy sees exactly the
+			// (lower-cased, plain) addresses the tool will use.
+			to, err := policy.Recipients(args["to"])
+			if err != nil {
+				d.Decision, d.Reason = "deny", "invalid recipients: "+err.Error()
+				_ = s.record(r.Context(), d)
+				writeJSON(w, http.StatusBadRequest, oauthError{"invalid_request", err.Error()})
+				return
+			}
+			args = maps.Clone(args)
+			args["to"] = to
 		}
 
-		d.Decision, d.Reason = "allow", pd.Reason
-		if err := s.record(r.Context(), d); err != nil {
+		// Ask the policy. For send_email it also gets how many emails this
+		// agent sent in the last hour; counting, deciding and logging happen
+		// atomically per agent (see store.DecideCounted).
+		var policyCtx map[string]any
+		var policyErr error
+		decide := func(pctx map[string]any) store.Decision {
+			policyCtx = pctx
+			pd, err := s.policy.Decide(r.Context(), policyInput(c, call.Params.Name, args, pctx))
+			d.PolicyVersion, policyErr = pd.Version, err
+			switch {
+			case err != nil:
+				d.Decision, d.Reason = "deny", "policy error"
+			case !pd.Allow:
+				d.Decision, d.Reason = "deny", "policy: "+pd.Reason
+			default:
+				d.Decision, d.Reason = "allow", pd.Reason
+			}
+			return d
+		}
+		var logErr error
+		if call.Params.Name == "send_email" {
+			logErr = s.store.DecideCounted(r.Context(), c.ClientID, "send_email", time.Hour, func(n int) store.Decision {
+				return decide(map[string]any{"sends_last_hour": n})
+			})
+		} else {
+			logErr = s.store.RecordDecision(r.Context(), decide(nil))
+		}
+		s.logDecision(d)
+		if logErr != nil {
+			s.log.Error("decision log write failed", "err", logErr)
+		}
+
+		switch {
+		case policyErr != nil:
+			s.log.Error("policy evaluation failed", "err", policyErr)
+			writeJSON(w, http.StatusInternalServerError, oauthError{"server_error", "policy evaluation failed"})
+		case d.Decision == "deny":
+			writeJSON(w, http.StatusForbidden, oauthError{"policy_denied", strings.TrimPrefix(d.Reason, "policy: ")})
+		case d.Decision != "allow" || logErr != nil:
 			// No log entry, no action (like Tessera's "no audit, no token").
 			writeJSON(w, http.StatusInternalServerError, oauthError{"server_error", "decision log unavailable"})
-			return
+		default:
+			ti.Extra[authorizedKey] = call.Params.Name
+			ti.Extra[policyContextKey] = policyCtx
+			next.ServeHTTP(w, r)
 		}
-		ti.Extra[authorizedKey] = call.Params.Name
-		next.ServeHTTP(w, r)
 	})
 }
 
@@ -156,23 +200,25 @@ func claimsFrom(ti *auth.TokenInfo) *tokencheck.Claims {
 	return c
 }
 
-func policyInput(c *tokencheck.Claims, tool string, args map[string]any) policy.Input {
-	if args == nil {
-		args = map[string]any{}
-	}
-	return policy.Input{Subject: c.Subject, ClientID: c.ClientID, Actors: c.Act.Chain(), Scopes: c.Scopes(), Tool: tool, Args: args}
+func policyInput(c *tokencheck.Claims, tool string, args, context map[string]any) policy.Input {
+	return policy.Input{Subject: c.Subject, ClientID: c.ClientID, Actors: c.Act.Chain(), Scopes: c.Scopes(),
+		Tool: tool, Args: args, Context: context}
 }
 
-// record writes the decision log (and the process log). Denials stand even
-// if the write fails; the caller refuses an allow it couldn't log.
+// record writes a denial to the decision log and the process log. (Allowed
+// calls are recorded in gate, which refuses an allow it couldn't log.)
 func (s *Server) record(ctx context.Context, d store.Decision) error {
-	s.log.Info("tool decision", "decision", d.Decision, "tool", d.Tool, "jti", d.JTI, "sub", d.Subject,
-		"client_id", d.ClientID, "act", strings.Join(d.Actors, "<-"), "reason", d.Reason)
+	s.logDecision(d)
 	err := s.store.RecordDecision(ctx, d)
 	if err != nil {
 		s.log.Error("decision log write failed", "err", err)
 	}
 	return err
+}
+
+func (s *Server) logDecision(d store.Decision) {
+	s.log.Info("tool decision", "decision", d.Decision, "tool", d.Tool, "jti", d.JTI, "sub", d.Subject,
+		"client_id", d.ClientID, "act", strings.Join(d.Actors, "<-"), "reason", d.Reason, "policy_version", d.PolicyVersion)
 }
 
 // summarize keeps the decision log useful without copying email content into it.
