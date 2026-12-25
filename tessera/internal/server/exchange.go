@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/tessera-agent-id/tessera/pkg/tokencheck"
 	"github.com/tessera-agent-id/tessera/tessera/internal/agents"
@@ -85,7 +86,7 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request, form url.
 		return
 	}
 	agent, err := s.agents.Get(ctx, actor.Subject)
-	if errors.Is(err, agents.ErrNotFound) || (err == nil && agent.Status != agents.StatusActive) {
+	if errors.Is(err, agents.ErrNotFound) {
 		deny(http.StatusBadRequest, errInvalidRequest, "actor agent is not active", subj, actor)
 		return
 	}
@@ -93,14 +94,21 @@ func (s *Server) tokenExchange(w http.ResponseWriter, r *http.Request, form url.
 		s.serverError(w, "look up agent", err)
 		return
 	}
+	if ok, why := agent.Usable(time.Now()); !ok {
+		deny(http.StatusBadRequest, errInvalidRequest, "actor agent is not active: "+why, subj, actor)
+		return
+	}
 
 	// The subject must be a user (a user's own token, or a delegated token
 	// about a user, for sub-agents).
-	if _, err := s.users.Get(ctx, subj.Subject); errors.Is(err, users.ErrNotFound) {
+	if u, err := s.users.Get(ctx, subj.Subject); errors.Is(err, users.ErrNotFound) {
 		deny(http.StatusBadRequest, errInvalidRequest, "subject_token must be about a user", subj, actor)
 		return
 	} else if err != nil {
 		s.serverError(w, "look up user", err)
+		return
+	} else if !u.Active() {
+		deny(http.StatusBadRequest, errInvalidRequest, "user was offboarded", subj, actor)
 		return
 	}
 

@@ -33,9 +33,13 @@ func TestRevoked(t *testing.T) {
 	pool := dbtest.New(t)
 	ctx := context.Background()
 	s := NewStore(pool)
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, username, display_name, email, password_hash) VALUES
+		('usr_alice', 'alice', 'Alice', 'alice@acme.com', 'x'), ('usr_bob', 'bob', 'Bob', 'bob@acme.com', 'x')`); err != nil {
+		t.Fatal(err)
+	}
 	insertAgent := func(id string) {
-		if _, err := pool.Exec(ctx, `INSERT INTO agents (id, name, owner, public_jwk, scope_ceiling)
-			VALUES ($1, $1, 'o', '{}', '{mail:read}')`, id); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO agents (id, name, sponsor, public_jwk, scope_ceiling)
+			VALUES ($1, $1, 'usr_alice', '{}', '{mail:read}')`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -73,4 +77,52 @@ func TestRevoked(t *testing.T) {
 	check("B's own token is unaffected", claims("b1", "agt_b", "agt_b", past, nil), false)
 
 	check("agent that no longer exists", claims("x1", "agt_gone", "agt_gone", past, nil), true)
+}
+
+// Phase 1f: expired agents and offboarded users.
+func TestRevokedLifecycle(t *testing.T) {
+	pool := dbtest.New(t)
+	ctx := context.Background()
+	s := NewStore(pool)
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id, username, display_name, email, password_hash) VALUES
+		('usr_alice', 'alice', 'Alice', 'alice@acme.com', 'x'), ('usr_bob', 'bob', 'Bob', 'bob@acme.com', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO agents (id, name, sponsor, public_jwk, scope_ceiling) VALUES
+		('agt_live', 'live', 'usr_bob', '{}', '{mail:read}'), ('agt_old', 'old', 'usr_bob', '{}', '{mail:read}')`); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	revoked := func(c *tokencheck.Claims) bool {
+		t.Helper()
+		got, _, err := s.Revoked(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	aliceViaLive := claims("d1", "usr_alice", "agt_live", past, &tokencheck.Actor{Sub: "agt_live"})
+	bobViaLive := claims("d2", "usr_bob", "agt_live", past, &tokencheck.Actor{Sub: "agt_live"})
+	if revoked(aliceViaLive) || revoked(bobViaLive) {
+		t.Fatal("fresh tokens revoked")
+	}
+
+	// An expired agent's tokens stop working.
+	if _, err := pool.Exec(ctx, "UPDATE agents SET expires_at = now() - interval '1 second' WHERE id = 'agt_old'"); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked(claims("o1", "usr_alice", "agt_old", past, &tokencheck.Actor{Sub: "agt_old"})) {
+		t.Fatal("token of an expired agent still active")
+	}
+
+	// Offboarding alice kills every token about her, not bob's.
+	if _, err := pool.Exec(ctx, "UPDATE users SET offboarded_at = now() WHERE id = 'usr_alice'"); err != nil {
+		t.Fatal(err)
+	}
+	if !revoked(aliceViaLive) || !revoked(claims("u1", "usr_alice", "devlogin", past, nil)) {
+		t.Fatal("tokens about an offboarded user still active")
+	}
+	if revoked(bobViaLive) {
+		t.Fatal("offboarding alice revoked bob's token")
+	}
 }

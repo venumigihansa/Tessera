@@ -122,7 +122,7 @@ func register(base, admin, ceiling string) (state, error) {
 	_, _ = rand.Read(suffix)
 	body, _ := json.Marshal(map[string]any{
 		"name":          "devagent-" + hex.EncodeToString(suffix),
-		"owner":         "developer",
+		"sponsor":       "usr_alice",                          // the accountable human (dev seed user)
 		"public_jwk":    jose.JSONWebKey{Key: &key.PublicKey}, // public half only
 		"scope_ceiling": strings.Fields(ceiling),
 	})

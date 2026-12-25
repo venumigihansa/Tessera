@@ -65,7 +65,7 @@ func ecKey(t *testing.T) *ecdsa.PrivateKey {
 
 func agentWithKey(id string, k *ecdsa.PrivateKey, st agents.Status) *agents.Agent {
 	return &agents.Agent{
-		ID: id, Status: st, ScopeCeiling: []string{"mail:read"},
+		ID: id, Status: st, ScopeCeiling: []string{"mail:read"}, Sponsor: "usr_alice", ExpiresAt: time.Now().Add(time.Hour),
 		PublicJWK: jose.JSONWebKey{Key: &k.PublicKey, Algorithm: "ES256", Use: "sig"},
 	}
 }

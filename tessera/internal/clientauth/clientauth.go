@@ -102,8 +102,8 @@ func (v *Verifier) Verify(ctx context.Context, assertion string) (*agents.Agent,
 	if err != nil {
 		return nil, fmt.Errorf("look up agent: %w", err)
 	}
-	if agent.Status != agents.StatusActive {
-		return nil, invalid("agent %q is %s", clientID, agent.Status)
+	if ok, why := agent.Usable(time.Now()); !ok {
+		return nil, invalid("agent %q: %s", clientID, why)
 	}
 	pub := agent.PublicKey()
 	if pub == nil {

@@ -307,7 +307,7 @@ func (s *Server) currentUser(r *http.Request) *users.User {
 		return nil
 	}
 	u, err := s.users.Get(r.Context(), userID)
-	if err != nil {
+	if err != nil || !u.Active() {
 		return nil
 	}
 	return u

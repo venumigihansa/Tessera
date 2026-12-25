@@ -114,12 +114,18 @@ func postToken(t *testing.T, h http.Handler, form url.Values) *httptest.Response
 // registerAgent registers an agent via the admin API and returns it with its private key.
 func registerAgent(t *testing.T, h http.Handler, name string, ceiling ...string) (*agents.Agent, *ecdsa.PrivateKey) {
 	t.Helper()
+	return registerAgentFor(t, h, name, "usr_alice", ceiling...)
+}
+
+// registerAgentFor registers an agent with the given sponsor.
+func registerAgentFor(t *testing.T, h http.Handler, name, sponsor string, ceiling ...string) (*agents.Agent, *ecdsa.PrivateKey) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec := do(t, h, http.MethodPost, "/admin/agents", testAdminToken, map[string]any{
-		"name": name, "owner": "alice@acme.com",
+		"name": name, "sponsor": sponsor,
 		"public_jwk":    jose.JSONWebKey{Key: &key.PublicKey},
 		"scope_ceiling": ceiling,
 	})
@@ -225,10 +231,10 @@ func TestAdminValidation(t *testing.T) {
 		body any
 		want int
 	}{
-		{"unknown scope", map[string]any{"name": "a", "owner": "o", "public_jwk": pub, "scope_ceiling": []string{"root"}}, 400},
-		{"private key submitted", map[string]any{"name": "b", "owner": "o", "public_jwk": jose.JSONWebKey{Key: key}, "scope_ceiling": []string{"mail:read"}}, 400},
-		{"unknown field", map[string]any{"name": "c", "owner": "o", "public_jwk": pub, "scope_ceiling": []string{"mail:read"}, "status": "active"}, 400},
-		{"duplicate name", map[string]any{"name": "taken", "owner": "o", "public_jwk": pub, "scope_ceiling": []string{"mail:read"}}, 409},
+		{"unknown scope", map[string]any{"name": "a", "sponsor": "usr_alice", "public_jwk": pub, "scope_ceiling": []string{"root"}}, 400},
+		{"private key submitted", map[string]any{"name": "b", "sponsor": "usr_alice", "public_jwk": jose.JSONWebKey{Key: key}, "scope_ceiling": []string{"mail:read"}}, 400},
+		{"unknown field", map[string]any{"name": "c", "sponsor": "usr_alice", "public_jwk": pub, "scope_ceiling": []string{"mail:read"}, "status": "active"}, 400},
+		{"duplicate name", map[string]any{"name": "taken", "sponsor": "usr_alice", "public_jwk": pub, "scope_ceiling": []string{"mail:read"}}, 409},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -33,6 +33,10 @@ const (
 	AgentEnabled   = "agent.enabled"
 	AgentDeleted   = "agent.deleted"
 	AgentRevoked   = "agent.revoked"
+	// Phase 1f lifecycle.
+	AgentRecertified = "agent.recertified"
+	UserOffboarded   = "user.offboarded"
+	UserCreated      = "user.created"
 )
 
 const lockID = 7_311_003

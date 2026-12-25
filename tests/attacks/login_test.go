@@ -70,9 +70,11 @@ func hiddenFields(p webPage) url.Values {
 }
 
 type userLogin struct {
-	pkce  oauthclient.PKCE
-	state string
-	scope string
+	pkce     oauthclient.PKCE
+	state    string
+	scope    string
+	username string // default "alice"
+	password string // default the dev seed password
 }
 
 func newLogin(t *testing.T) *userLogin {
@@ -95,14 +97,19 @@ func (l *userLogin) authorizeURL(mut func(url.Values)) string {
 	return u.String()
 }
 
-// getCode logs alice in, consents, and returns a fresh authorization code.
+// getCode logs the user (alice by default) in, consents, and returns a fresh
+// authorization code.
 func (l *userLogin) getCode(t *testing.T) string {
 	t.Helper()
 	c := newBrowserClient()
 	p := fetch(t, c, http.MethodGet, l.authorizeURL(nil), nil)
 	form := hiddenFields(p)
-	form.Set("username", "alice")
-	form.Set("password", "password")
+	user, pass := "alice", "password"
+	if l.username != "" {
+		user, pass = l.username, l.password
+	}
+	form.Set("username", user)
+	form.Set("password", pass)
 	p = fetch(t, c, http.MethodPost, "/authorize/login", form)
 	if p.status != http.StatusSeeOther {
 		t.Fatalf("login failed (is TESSERA_DEV_SEED=true?): %d", p.status)

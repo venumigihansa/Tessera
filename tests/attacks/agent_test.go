@@ -83,7 +83,7 @@ func register(t *testing.T, ceiling ...string) agent {
 	t.Helper()
 	key := newKey(t)
 	resp := admin(t, http.MethodPost, "/admin/agents", map[string]any{
-		"name": "attack-" + randHex(6), "owner": "attack-suite",
+		"name": "attack-" + randHex(6), "sponsor": "usr_bob",
 		"public_jwk": jose.JSONWebKey{Key: &key.PublicKey}, "scope_ceiling": ceiling,
 	})
 	defer resp.Body.Close()

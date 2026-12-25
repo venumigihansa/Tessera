@@ -1,16 +1,19 @@
 // Package revocation decides whether a token Tessera issued has been revoked.
 //
-// A token is revoked if its jti was revoked (RFC 7009), or if any agent it
+// A token is revoked if its jti was revoked (RFC 7009); if any agent it
 // involves (the agent itself for an agent token, or anyone in a delegated
-// token's act chain) has been revoked since the token was issued, or no
-// longer exists.
+// token's act chain) has been revoked since the token was issued, has
+// expired, or no longer exists; or if the user it is about was offboarded
+// since it was issued.
 package revocation
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tessera-agent-id/tessera/pkg/tokencheck"
@@ -68,28 +71,44 @@ func (s *Store) Revoked(ctx context.Context, c *tokencheck.Claims) (bool, string
 		return true, "token revoked", nil
 	}
 
+	iat := c.IssuedAt.Time()
+	// iat has one-second resolution: anything issued in the revocation's
+	// second or before is treated as revoked.
+	revokedSince := func(at *time.Time) bool { return at != nil && !iat.After(at.Truncate(time.Second)) }
+
+	var offboardedAt *time.Time
+	err := s.pool.QueryRow(ctx, "SELECT offboarded_at FROM users WHERE id = $1", c.Subject).Scan(&offboardedAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", err
+	}
+	if revokedSince(offboardedAt) {
+		return true, "user " + c.Subject + " offboarded", nil
+	}
+
 	ids := Agents(c)
 	if len(ids) == 0 {
 		return false, "", nil
 	}
-	rows, err := s.pool.Query(ctx, "SELECT id, tokens_revoked_at FROM agents WHERE id = ANY($1)", ids)
+	rows, err := s.pool.Query(ctx, "SELECT id, tokens_revoked_at, expires_at FROM agents WHERE id = ANY($1)", ids)
 	if err != nil {
 		return false, "", err
 	}
 	defer rows.Close()
 	found := map[string]bool{}
-	iat := c.IssuedAt.Time()
+	now := time.Now()
 	for rows.Next() {
 		var id string
 		var revokedAt *time.Time
-		if err := rows.Scan(&id, &revokedAt); err != nil {
+		var expiresAt time.Time
+		if err := rows.Scan(&id, &revokedAt, &expiresAt); err != nil {
 			return false, "", err
 		}
 		found[id] = true
-		// iat has one-second resolution: anything issued in the revocation's
-		// second or before is treated as revoked.
-		if revokedAt != nil && !iat.After(revokedAt.Truncate(time.Second)) {
+		if revokedSince(revokedAt) {
 			return true, "agent " + id + " revoked", nil
+		}
+		if !now.Before(expiresAt) {
+			return true, "agent " + id + " expired", nil
 		}
 	}
 	if err := rows.Err(); err != nil {
