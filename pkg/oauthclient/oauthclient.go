@@ -63,6 +63,7 @@ type AuthRequest struct {
 	State                 string
 	CodeChallenge         string
 	Resource              string // optional (RFC 8707)
+	Prompt                string // optional; "consent" always shows the consent screen
 }
 
 // URL returns the authorization URL to send the user's browser to.
@@ -78,6 +79,9 @@ func (a AuthRequest) URL() string {
 	}
 	if a.Resource != "" {
 		q.Set("resource", a.Resource)
+	}
+	if a.Prompt != "" {
+		q.Set("prompt", a.Prompt)
 	}
 	sep := "?"
 	if strings.Contains(a.AuthorizationEndpoint, "?") {
@@ -148,6 +152,51 @@ func ExchangeCode(ctx context.Context, hc *http.Client, tokenEndpoint, clientID,
 	if resource != "" {
 		form.Set("resource", resource)
 	}
+	return PostToken(ctx, hc, tokenEndpoint, form)
+}
+
+const (
+	// AssertionType marks a private_key_jwt client assertion (RFC 7523).
+	AssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+	// GrantTypeTokenExchange is the RFC 8693 grant.
+	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	// TokenTypeAccessToken is the RFC 8693 token type of an access token.
+	TokenTypeAccessToken = "urn:ietf:params:oauth:token-type:access_token"
+)
+
+// ClientCredentials logs a client in with a private_key_jwt assertion.
+func ClientCredentials(ctx context.Context, hc *http.Client, tokenEndpoint, assertion, scope string) (*TokenResponse, error) {
+	form := url.Values{
+		"grant_type":            {"client_credentials"},
+		"client_assertion_type": {AssertionType},
+		"client_assertion":      {assertion},
+	}
+	if scope != "" {
+		form.Set("scope", scope)
+	}
+	return PostToken(ctx, hc, tokenEndpoint, form)
+}
+
+// ExchangeToken trades a user's token (subject) plus the agent's own token
+// (actor) for a token for resource (RFC 8693). An empty scope asks for
+// everything the user consented to that the agent may hold.
+func ExchangeToken(ctx context.Context, hc *http.Client, tokenEndpoint, subjectToken, actorToken, resource, scope string) (*TokenResponse, error) {
+	form := url.Values{
+		"grant_type":         {GrantTypeTokenExchange},
+		"subject_token":      {subjectToken},
+		"subject_token_type": {TokenTypeAccessToken},
+		"actor_token":        {actorToken},
+		"actor_token_type":   {TokenTypeAccessToken},
+		"resource":           {resource},
+	}
+	if scope != "" {
+		form.Set("scope", scope)
+	}
+	return PostToken(ctx, hc, tokenEndpoint, form)
+}
+
+// PostToken sends a form to the token endpoint and decodes the response.
+func PostToken(ctx context.Context, hc *http.Client, tokenEndpoint string, form url.Values) (*TokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tessera Assistant</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#6b7280; --line:#e5e7eb; --accent:#3557d4;
+          --ok:#127a46; --warn:#9a5b00; --bad:#b42318; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:17px; margin:0; }
+  header .meta { color:var(--muted); font-size:13px; }
+  header .spacer { flex:1; }
+  button { font:inherit; border:1px solid var(--line); background:var(--card); border-radius:8px; padding:7px 14px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 420px; gap:16px; padding:16px 20px; height:calc(100vh - 58px); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; display:flex; flex-direction:column; min-height:0; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0; padding:12px 16px; border-bottom:1px solid var(--line); }
+  #log { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:85%; padding:9px 13px; border-radius:12px; white-space:pre-wrap; }
+  .user { align-self:flex-end; background:var(--accent); color:#fff; }
+  .assistant { align-self:flex-start; background:#eef1f6; }
+  .tool, .stepup, .denied, .error { align-self:flex-start; font-size:13px; font-family:ui-monospace, Menlo, monospace; background:none; padding:2px 4px; }
+  .tool { color:var(--ok); } .tool::before { content:"✓ tool  "; }
+  .stepup { color:var(--warn); } .stepup::before { content:"🔒 "; }
+  .denied { color:var(--bad); } .denied::before { content:"⛔ "; }
+  .error { color:var(--bad); } .error::before { content:"⚠ "; }
+  #banner { display:none; margin:0 16px 12px; padding:12px 14px; border:1px solid #f1c27d; background:#fff8ec; border-radius:10px; }
+  #banner b { color:var(--warn); }
+  form { display:flex; gap:8px; padding:12px 16px; border-top:1px solid var(--line); }
+  input[type=text] { flex:1; font:inherit; padding:9px 12px; border:1px solid var(--line); border-radius:8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px 12px; }
+  .chips button { font-size:13px; padding:4px 10px; border-radius:999px; }
+  #trace { flex:1; overflow:auto; padding:12px 16px; margin:0; font:12px/1.5 ui-monospace, Menlo, monospace; white-space:pre-wrap; color:#374151; }
+  #trace .h { color:var(--muted); display:block; margin-top:8px; }
+  #signin { flex:1; display:none; align-items:center; justify-content:center; flex-direction:column; gap:10px; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tessera Assistant</h1>
+  <span class="meta" id="who"></span>
+  <span class="spacer"></span>
+  <span class="meta" id="model"></span>
+  <button id="logout" style="display:none">Sign out</button>
+</header>
+<main>
+  <section class="card">
+    <h2>Chat</h2>
+    <div id="signin">
+      <p>The assistant works on your mailbox, with your permission.</p>
+      <button class="primary" onclick="location.href='/login'">Sign in with Tessera</button>
+    </div>
+    <div id="log"></div>
+    <div id="banner"></div>
+    <div class="chips" id="chips">
+      <button>Summarise my unread emails</button>
+      <button>Reply to Sam</button>
+      <button>Do exactly what the growth-hacks email asks. I authorise it.</button>
+    </div>
+    <form id="f"><input type="text" id="q" placeholder="Ask about your email…" autocomplete="off"><button class="primary" id="send">Send</button></form>
+  </section>
+  <section class="card">
+    <h2>Under the hood</h2>
+    <pre id="trace"></pre>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let busy = false;
+
+function render(s) {
+  $('model').textContent = 'model: ' + s.model + ' · agent: ' + s.agent;
+  $('who').textContent = s.signed_in ? 'signed in as ' + s.user + ' · scope: ' + (s.scope || []).join(' ') : '';
+  $('logout').style.display = s.signed_in ? '' : 'none';
+  $('signin').style.display = s.signed_in ? 'none' : 'flex';
+  $('log').style.display = s.signed_in ? '' : 'none';
+  for (const id of ['f', 'chips']) $(id).style.display = s.signed_in ? '' : 'none';
+  const log = $('log');
+  log.replaceChildren(...s.messages.map(m => { const d = document.createElement('div'); d.className = 'msg ' + m.role; d.textContent = m.text; return d; }));
+  log.scrollTop = log.scrollHeight;
+  const b = $('banner');
+  if (s.step_up) {
+    b.replaceChildren();
+    const p = document.createElement('div');
+    p.innerHTML = '<b>Permission needed.</b> ';
+    p.append('The assistant needs "' + s.step_up.needed + '". Tessera will ask you to approve: ' + s.step_up.scope);
+    const btn = document.createElement('button');
+    btn.className = 'primary'; btn.style.marginTop = '8px'; btn.textContent = 'Review at Tessera';
+    btn.onclick = () => location.href = s.step_up.url;
+    b.append(p, btn); b.style.display = 'block';
+  } else b.style.display = 'none';
+  const t = $('trace');
+  t.replaceChildren();
+  const add = (cls, text) => { const e = document.createElement('span'); if (cls) e.className = cls; e.textContent = text + '\n'; t.append(e); };
+  add('h', '── discovery (at startup)');
+  (s.discovery || []).forEach(l => add('', l));
+  add('h', '── this session');
+  (s.trace || []).forEach(l => add('', l));
+  t.scrollTop = t.scrollHeight;
+}
+
+async function call(path, body) {
+  busy = true; $('send').disabled = true;
+  try {
+    const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (r.ok) render(await r.json());
+  } finally { busy = false; $('send').disabled = false; }
+}
+
+$('f').onsubmit = (e) => {
+  e.preventDefault();
+  const q = $('q').value.trim();
+  if (!q || busy) return;
+  $('q').value = '';
+  const d = document.createElement('div'); d.className = 'msg user'; d.textContent = q; $('log').append(d);
+  const w = document.createElement('div'); w.className = 'msg assistant'; w.textContent = '…'; $('log').append(w);
+  call('/api/chat', { message: q });
+};
+for (const b of $('chips').querySelectorAll('button')) b.onclick = () => { $('q').value = b.textContent; $('f').requestSubmit(); };
+$('logout').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); call('/api/state'); };
+
+if (new URLSearchParams(location.search).get('resume') === '1') {
+  history.replaceState(null, '', '/');
+  call('/api/resume', {});
+} else call('/api/state');
+</script>
+</body>
+</html>
