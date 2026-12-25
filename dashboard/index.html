@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tessera dashboard</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#6b7280; --line:#e5e7eb; --ok:#127a46; --bad:#b42318; --warn:#9a5b00; --accent:#3557d4; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:baseline; }
+  header h1 { font-size:17px; margin:0; } header span { color:var(--muted); font-size:13px; }
+  main { padding:16px 20px; display:grid; gap:16px; grid-template-columns: minmax(0,1.1fr) minmax(0,1fr); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .card.wide { grid-column: 1 / -1; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0; padding:10px 14px; border-bottom:1px solid var(--line); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:7px 14px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  code, .mono { font-family:ui-monospace, Menlo, monospace; font-size:12px; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+  .ok { color:var(--ok); background:#e7f6ee; } .bad { color:var(--bad); background:#fdecea; } .warn { color:var(--warn); background:#fff4e0; }
+  button { font:inherit; font-size:12px; border:1px solid var(--line); background:var(--card); border-radius:6px; padding:3px 10px; cursor:pointer; }
+  button.danger { color:var(--bad); border-color:#f3b8b2; }
+  button:disabled { opacity:.4; cursor:default; }
+  .chain { padding:10px 14px; border-bottom:1px solid var(--line); }
+  .chain .head { font-size:13px; }
+  .chain ol { margin:6px 0 0; padding-left:18px; }
+  .chain li { margin:2px 0; }
+  .muted { color:var(--muted); }
+  #feed { max-height:420px; overflow:auto; }
+  #chains { max-height:520px; overflow:auto; }
+  .flash { animation: flash 1.2s ease-out; } @keyframes flash { from { background:#fff4c2; } to { background:transparent; } }
+</style>
+</head>
+<body>
+<header><h1>Tessera dashboard</h1><span>agents, delegated tokens and what they were used for · refreshes every 2s</span></header>
+<main>
+  <section class="card wide">
+    <h2>Agents</h2>
+    <table><thead><tr><th>Agent</th><th>Sponsor</th><th>Status</th><th>Expires</th><th>Scope ceiling</th><th></th></tr></thead><tbody id="agents"></tbody></table>
+  </section>
+  <section class="card">
+    <h2>Delegated tokens → tool calls (joined on jti)</h2>
+    <div id="chains"></div>
+  </section>
+  <section class="card">
+    <h2>Event feed (Tessera audit log + Mail decision log)</h2>
+    <div id="feed"><table><tbody id="events"></tbody></table></div>
+  </section>
+</main>
+<script>
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) { if (v === null || v === undefined) continue; if (k === 'class') e.className = v; else if (k.startsWith('on')) e[k] = v; else e.setAttribute(k, v); } e.append(...kids.filter(k => k !== null && k !== undefined)); return e; };
+const time = (t) => new Date(t).toLocaleTimeString();
+const pill = (cls, text) => el('span', { class: 'pill ' + cls }, text);
+let seen = new Set();
+
+async function post(path, confirmText) {
+  if (!confirm(confirmText)) return;
+  const r = await fetch(path, { method: 'POST' });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) alert('Failed: ' + (body.error || r.status));
+  refresh();
+}
+
+function renderAgents(data) {
+  const users = Object.fromEntries((data.users || []).map(u => [u.id, u]));
+  document.getElementById('agents').replaceChildren(...(data.agents || []).map(a => {
+    const sponsorActive = a.sponsor_active;
+    const status = a.usable ? pill('ok', 'active') : pill(a.why === 'expired' ? 'warn' : 'bad', a.why);
+    const exp = new Date(a.expires_at);
+    return el('tr', {},
+      el('td', {}, el('div', {}, a.name), el('code', { class: 'muted' }, a.id)),
+      el('td', {}, el('div', {}, a.sponsor_name || a.sponsor || '—', sponsorActive ? '' : ' ', sponsorActive ? null : pill('bad', 'offboarded')),
+        a.sponsor && sponsorActive ? el('button', { class: 'danger', onclick: () => post('/api/users/' + a.sponsor + '/offboard', 'Offboard ' + (a.sponsor_name || a.sponsor) + '? This ends their sessions and revokes every agent they sponsor.') }, 'Offboard sponsor') : null),
+      el('td', {}, status, a.tokens_revoked_at ? el('div', { class: 'muted' }, 'tokens revoked ' + time(a.tokens_revoked_at)) : null),
+      el('td', {}, exp.toLocaleDateString() + ' ' + exp.toLocaleTimeString()),
+      el('td', {}, el('code', {}, (a.scope_ceiling || []).join(' '))),
+      el('td', {}, el('button', { class: 'danger', disabled: a.status !== 'active' ? '' : null, onclick: () => post('/api/agents/' + a.id + '/revoke', 'Revoke ' + a.name + '? It is disabled and all its tokens stop working within ~1s.') }, 'Revoke')));
+  }));
+}
+
+function renderFeed(data) {
+  document.getElementById('chains').replaceChildren(...(data.chains || []).map(c => {
+    let actors = c.actors; try { actors = JSON.parse(c.actors).join(' ← '); } catch (e) {}
+    const fresh = !seen.has(c.jti); seen.add(c.jti);
+    return el('div', { class: 'chain' + (fresh ? ' flash' : '') },
+      el('div', { class: 'head' }, el('b', {}, 'token issued '), time(c.at), ' · ', el('code', {}, c.jti)),
+      el('div', { class: 'muted' }, 'user ', el('code', {}, c.sub), ' via agent ', el('code', {}, actors), ' → ', el('code', {}, c.aud), ' · scope ', el('code', {}, c.scope)),
+      c.decisions.length ? el('ol', {}, ...c.decisions.map(d => el('li', {},
+        el('code', {}, d.tool), ' ', pill(d.decision === 'allow' ? 'ok' : 'bad', d.decision), ' ',
+        el('span', { class: 'muted' }, d.reason + (d.policy_version ? ' · policy ' + d.policy_version : ''))))) : el('div', { class: 'muted' }, 'no tool calls yet'));
+  }));
+  document.getElementById('events').replaceChildren(...(data.events || []).map(e => el('tr', {},
+    el('td', { class: 'mono muted' }, time(e.at)),
+    el('td', {}, pill(e.source === 'mail' ? 'warn' : 'ok', e.source)),
+    el('td', {}, el('code', {}, e.event === 'tool.call' ? 'tool.call ' + e.tool : e.event)),
+    el('td', {}, pill(e.decision === 'allow' ? 'ok' : 'bad', e.decision)),
+    el('td', { class: 'muted' }, e.reason, e.jti ? el('div', { class: 'mono' }, 'jti ' + e.jti) : null))));
+}
+
+async function refresh() {
+  try {
+    const [a, f] = await Promise.all([fetch('/api/agents').then(r => r.json()), fetch('/api/feed').then(r => r.json())]);
+    renderAgents(a); renderFeed(f);
+  } catch (e) { console.error(e); }
+}
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

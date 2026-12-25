@@ -1,3 +1,6 @@
+# Pinned so volume names are predictable (make demo-reset uses them).
+name: tessera-agentid
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -28,6 +31,8 @@ services:
       TESSERA_RESOURCES: "http://localhost:9001"
       # Dev-only: seeds test users (alice, bob / password) and OAuth clients.
       TESSERA_DEV_SEED: "true"
+      # Where the agent chat app (Phase 4) is reached; AGENT_PORT if 3000 is taken.
+      TESSERA_AGENT_APP_REDIRECT_URI: "http://localhost:${AGENT_PORT:-3000}/callback"
       # Dev-only credential resource servers use at /introspect.
       TESSERA_INTROSPECTION_TOKEN: "${TESSERA_INTROSPECTION_TOKEN:-dev-introspection-token-change-me}"
       DATABASE_URL: "postgres://tessera:tessera@postgres:5432/tessera?sslmode=disable"
@@ -54,6 +59,12 @@ services:
       DATABASE_URL: "postgres://tessera:tessera@postgres:5432/tessera?sslmode=disable"
       # Dev-only: fake mailboxes for alice and bob, including the poisoned email.
       MAIL_SEED: "true"
+      # Rego policy (OPA embedded). Edit ./policies/mail.rego and the server
+      # picks it up within a second: no rebuild, no restart.
+      MAIL_POLICY_DIR: "/policies"
+      MAIL_POLICY_RELOAD: "1s"
+    volumes:
+      - ./policies:/policies:ro
     ports:
       - "9001:9001"
     depends_on:
@@ -62,5 +73,53 @@ services:
       tessera:
         condition: service_healthy
 
+  agent:
+    build:
+      context: .
+      dockerfile: deploy/agent.Dockerfile
+    environment:
+      AGENT_ADDR: ":3000"
+      AGENT_REDIRECT_URI: "http://localhost:${AGENT_PORT:-3000}/callback"
+      MAIL_MCP_URL: "http://localhost:9001/mcp"
+      # The canonical URLs above name the host machine; inside Compose they
+      # are dialled as the service names instead (URLs and audiences unchanged).
+      AGENT_HOST_MAP: "localhost:8080=tessera:8080,localhost:9001=mail:9001"
+      TESSERA_URL: "http://tessera:8080"
+      # Demo shortcut: the agent registers itself on first start, sponsored by carol.
+      TESSERA_ADMIN_TOKEN: "${TESSERA_ADMIN_TOKEN:-dev-admin-token-change-me}"
+      AGENT_SPONSOR: "usr_carol"
+      AGENT_SCOPE_CEILING: "mail:read mail:draft mail:send"
+      # From .env (git-ignored). Empty = scripted demo model.
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GEMINI_MODEL: "${GEMINI_MODEL:-gemini-2.5-flash}"
+      AGENT_MODEL: "${AGENT_MODEL:-}"
+    volumes:
+      - agentdata:/data
+    ports:
+      - "${AGENT_PORT:-3000}:3000"
+    depends_on:
+      tessera:
+        condition: service_healthy
+      mail:
+        condition: service_healthy
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: deploy/dashboard.Dockerfile
+    environment:
+      DASHBOARD_ADDR: ":3001"
+      # Reads audit_log and mail.decisions (read-only queries)...
+      DATABASE_URL: "postgres://tessera:tessera@postgres:5432/tessera?sslmode=disable"
+      # ...and acts only through Tessera's admin API, so actions are audited.
+      TESSERA_URL: "http://tessera:8080"
+      TESSERA_ADMIN_TOKEN: "${TESSERA_ADMIN_TOKEN:-dev-admin-token-change-me}"
+    ports:
+      - "3001:3001"
+    depends_on:
+      tessera:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  agentdata:

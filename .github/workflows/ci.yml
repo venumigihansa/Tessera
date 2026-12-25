@@ -32,10 +32,19 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          go vet -tags attacks ./...
+          go vet -tags demo ./tests/demo/
+      - name: policy tests (opa test)
+        run: |
+          go tool opa test -v policies/
+          go tool opa fmt --fail --list policies/
       - name: test
         run: go test -race ./...
       - name: docker build
         run: |
           docker build -f deploy/tessera.Dockerfile .
           docker build -f deploy/mail.Dockerfile .
+          docker build -f deploy/agent.Dockerfile .
+          docker build -f deploy/dashboard.Dockerfile .
